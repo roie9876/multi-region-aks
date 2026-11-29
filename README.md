@@ -28,9 +28,19 @@ The snapshot shows deployed network ranges and private addresses already documen
 
 ### Animated BGP cutover
 
-![Three AKS spokes start in West Europe. Israel Central takes over the first spoke's /17 advertisement to GCP and on-premises. The other two /17s stay in West Europe.](./architecture/03-prefix-cutover-animation.svg)
+![On-premises learns the AKS 1 /17 over both VPNs before migration. It prefers West Europe, loses the /17 during withdrawal, then prefers Israel Central. Both on-premises VPNs stay up.](./architecture/03-prefix-cutover-animation.svg)
 
-[Open the animation on its own](./architecture/03-prefix-cutover-animation.svg). Follow `10.42.128.0/17` to both peers and watch their route labels change from West Europe to withdrawn to Israel Central. All four VPN links stay up.
+[Open the animation on its own](./architecture/03-prefix-cutover-animation.svg). It shows the cutover from the on-premises FRR router's point of view. The router (AS `65060`) uses **eBGP** to exchange routes over separate site-to-site VPNs with West Europe (AS `65010`) and Israel Central (AS `65020`). These are eBGP sessions because the peers are in different autonomous systems. The GCP emulator (AS `65070`) appears in the recorded pre-cutover AS path, but its VPNs are outside the animation.
+
+| Phase | From West Europe | From Israel Central | On-premises forwarding |
+|---|---|---|---|
+| Before migration | `65010` — origin; example LOCAL_PREF **200** | `65020 65070 65010` — relayed route seen in the baseline; example **100** | Direct to West Europe |
+| Withdrawal gate | No `/17` | No `/17` | No exact `10.42.128.0/17` BGP route |
+| After migration | `65010 65020` — backup via the inter-hub VPN, verified in the failover drill; example **100** | `65020` — new origin; example **200** | Direct to Israel Central |
+
+**Two paths do not mean two origins.** Both on-premises VPNs and their eBGP sessions stay up during the migration, but the lab withdraws the West Europe origin and verifies that the `/17` is gone before attaching the Israel replacement. The AS paths are documented in the [runbook](./LAB-RUNBOOK.md#first-rehearsal-and-rollback) and [lab report](./LAB-REPORT.md#2-bgp-and-packet-routing).
+
+**LOCAL_PREF is an optional on-premises policy, not what drove the lab cutover.** The lab selected the shorter direct AS path. To make that preference explicit, set a higher LOCAL_PREF on routes learned from the preferred neighbor, matching only `10.42.128.0/17`. Prefer West Europe before migration, then Israel Central once its direct route and application reachability are verified. This controls traffic **leaving on-premises**; it neither moves the prefix nor controls the return path. Check return routing separately, especially with stateful firewalls.
 
 **Starting state:** West Europe connects to on-prem and a single GCP region using site-to-site (S2S) VPN with BGP. The hub VNet contains Azure VPN Gateway, Azure Firewall, and F5 ingress. All public application DNS records resolve to the West Europe F5 ingress frontend. A separate DNS spoke contains Azure DNS Private Resolver and is linked to Private DNS zones; three AKS spoke VNets peer with the hub. West Europe also has global VNet peering to Sweden Central for Azure Foundry Content Understanding. The AKS API and backends stay private, and Foundry, Blob Storage, and Key Vault use private endpoints.
 
@@ -66,7 +76,7 @@ Use route-based VPNs with BGP on all four external links and the proposed Israel
 | Flow | Intended path during migration |
 |---|---|
 | On-premises or GCP to AKS 2 or 3 | Prefer the direct West Europe tunnel: site -> West Europe VPN Gateway -> local AKS spoke. Return to the site through the same hub. |
-| On-premises or GCP to AKS 1 (`10.42.128.0/17`) | Before cutover, use the direct West Europe tunnel. Withdraw only AKS 1's route and verify its removal at both sites before Israel Central originates the same `/17`. Then prefer the direct Israel tunnel in both directions. All four VPN links stay up. |
+| On-premises or GCP to AKS 1 (`10.42.128.0/17`) | Before cutover, use the direct West Europe tunnel. Withdraw only AKS 1's route and verify its removal at both sites before Israel Central originates the same `/17`. Then prefer the direct Israel tunnel and verify the return path separately. All four VPN links stay up. |
 | Israel Central AKS to West Europe AKS or DNS, and back | Source spoke -> local VPN Gateway -> inter-region VPN -> remote VPN Gateway -> destination spoke. Verify each hub learns the other hub's required spoke prefixes. Hub peering alone does not provide spoke-to-spoke transit. |
 | Israel Central AKS to the Sweden Foundry private endpoint, and back | Intended path: Israel hub -> inter-region VPN -> West Europe hub -> Sweden via existing Global VNet Peering. Verify that West Europe advertises the Sweden prefix, Israel learns it, and Sweden has a return route to Israel through supported gateway transit. Sweden has no BGP session. If those routes aren't present, design an explicit supported path before cutover. |
 

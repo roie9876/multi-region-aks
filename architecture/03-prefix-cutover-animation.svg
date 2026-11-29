@@ -1,155 +1,127 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="710" viewBox="0 0 960 710" role="img" aria-labelledby="title description">
-  <title id="title">BGP cutover: West Europe to Israel Central</title>
-  <desc id="description">Three AKS spokes start in West Europe, each with a distinct /17 advertised to Google Cloud and on-premises. Only AKS 1 moves: West Europe withdraws its /17 before the replacement in Israel Central advertises the same prefix. AKS 2 and 3 stay routed through West Europe. All four site-to-site VPN links stay up. Prefixes and timing are illustrative.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="630" viewBox="0 0 960 630" role="img" aria-labelledby="title description">
+  <title id="title">On-premises BGP cutover for AKS 1</title>
+  <desc id="description">On-premises AS 65060 peers over separate VPNs with West Europe AS 65010 and Israel Central AS 65020. Before cutover, both peers advertise 10.42.128.0/17 to on-premises, but only West Europe originates it. During withdrawal neither peer has the /17; both VPNs and eBGP sessions stay up. After cutover, Israel Central originates the /17 and West Europe can relay it. The example local preference policy favors West Europe before cutover and Israel Central after cutover, for outbound traffic only. The lab selected the direct paths without this policy.</desc>
   <style>
     text { font-family: system-ui, sans-serif; fill: #102a43; }
     .title { font-size: 30px; font-weight: 700; }
-    .heading { font-size: 19px; font-weight: 700; }
-    .body { font-size: 15px; }
-    .note { font-size: 13px; fill: #334e68; }
-    .node { fill: #ffffff; stroke: #9fb3c8; stroke-width: 1.5; }
-    .hub { fill: #edf6ff; stroke: #79a5cf; }
-    .spoke { fill: #ffffff; stroke: #9fb3c8; }
-    .moving-spoke { fill: #edf6ff; stroke: #0078d4; }
-    .withdrawing-spoke { fill: #fff3e0; stroke: #9a5a00; }
-    .vpn, .update { fill: none; stroke-width: 3; stroke-linejoin: round; }
+    .heading { font-size: 20px; font-weight: 700; }
+    .body { font-size: 16px; }
+    .note { font-size: 14px; fill: #334e68; }
+    .mono { font-family: ui-monospace, monospace; }
+    .node { fill: #fff; stroke: #9fb3c8; stroke-width: 1.5; }
+    .vpn, .advertisement, .traffic { fill: none; stroke-width: 3; }
     .vpn { stroke: #9fb3c8; }
-    .update { stroke: #0078d4; marker-end: url(#advertise); }
-    .withdraw { stroke: #9a5a00; marker-end: url(#withdraw); }
-    .route-status { font-size: 13px; font-weight: 600; fill: #005a9e; }
-    .route-absent { fill: #794600; }
-    .route-token { fill: #005a9e; }
-    .withdraw-token { fill: #794600; }
-    .token-label { fill: #fff; font-family: monospace; font-size: 12px; font-weight: 700; }
+    .advertisement { stroke: #005a9e; stroke-dasharray: 8 6; marker-end: url(#learn); }
+    .traffic { stroke: #137347; marker-end: url(#send); }
+    .flow { stroke: #b7ead0; stroke-width: 2; stroke-dasharray: 4 14; marker-end: none; }
+    .selected { fill: #137347; font-weight: 700; }
+    .absent { fill: #794600; font-weight: 700; }
     .phase-two, .phase-three { visibility: hidden; }
     .phase-one { animation: before 18s step-end infinite; }
-    .phase-two { animation: cutover 18s step-end infinite; }
+    .phase-two { animation: withdrawal 18s step-end infinite; }
     .phase-three { animation: after 18s step-end infinite; }
-    @keyframes before { 0% { visibility: visible; } 33.333% { visibility: hidden; } }
-    @keyframes cutover { 0% { visibility: hidden; } 33.333% { visibility: visible; } 61.111% { visibility: hidden; } }
-    @keyframes after { 0% { visibility: hidden; } 61.111% { visibility: visible; } }
+    .motion { animation: move 900ms linear infinite; }
+    @keyframes before { 0% { visibility: visible; } 38% { visibility: hidden; } }
+    @keyframes withdrawal { 0% { visibility: hidden; } 38% { visibility: visible; } 61% { visibility: hidden; } }
+    @keyframes after { 0% { visibility: hidden; } 61% { visibility: visible; } }
+    @keyframes move { to { stroke-dashoffset: -126; } }
     @media (prefers-reduced-motion: reduce) {
-      .phase-one, .phase-two, .phase-three { animation: none; }
-      .route-message { display: none; }
+      .phase-one, .phase-two, .phase-three, .motion { animation: none; }
     }
   </style>
   <defs>
-    <path id="west-gcp" d="M285 302 H330 V235 H375"/>
-    <path id="west-onprem" d="M285 338 H330 V410 H375"/>
-    <path id="israel-gcp" d="M675 302 H630 V235 H585"/>
-    <path id="israel-onprem" d="M675 338 H630 V410 H585"/>
-    <g id="prefix-token">
-      <rect x="-63" y="-25" width="126" height="22" rx="6"/>
-      <text class="token-label" x="0" y="-10" text-anchor="middle">10.42.128.0/17</text>
-    </g>
-    <text id="via-west" class="route-status" text-anchor="middle">10.42.128.0/17 via West Europe</text>
-    <text id="route-absent" class="route-status route-absent" text-anchor="middle">10.42.128.0/17 withdrawn</text>
-    <text id="via-israel" class="route-status" text-anchor="middle">10.42.128.0/17 via Israel Central</text>
-    <marker id="advertise" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M0 0 L8 4 L0 8 Z" fill="#0078d4"/>
+    <path id="west-update" d="M288 289 H380"/>
+    <path id="israel-update" d="M672 289 H580"/>
+    <path id="west-traffic" d="M381 322 H288"/>
+    <path id="israel-traffic" d="M579 322 H672"/>
+    <marker id="learn" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#005a9e"/>
     </marker>
-    <marker id="withdraw" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M0 0 L8 4 L0 8 Z" fill="#9a5a00"/>
+    <marker id="send" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#137347"/>
     </marker>
   </defs>
-  <rect x="1" y="1" width="958" height="708" rx="18" fill="#f7fafc" stroke="#bcccdc"/>
-  <text class="title" x="36" y="50">Moving one of three AKS spokes</text>
-  <text class="body" x="36" y="78">Follow the BGP update for 10.42.128.0/17. The moving label is not application traffic.</text>
-  <rect x="36" y="105" width="888" height="77" rx="10" fill="#eaf1f8"/>
 
-  <g class="vpn">
-    <use href="#west-gcp"/>
-    <use href="#west-onprem"/>
-    <use href="#israel-gcp"/>
-    <use href="#israel-onprem"/>
-  </g>
-  <g>
-    <rect class="node hub" x="36" y="276" width="249" height="88" rx="10"/>
-    <text class="heading" x="160" y="313" text-anchor="middle">West Europe</text>
-    <text class="body" x="160" y="338" text-anchor="middle">Azure VPN Gateway</text>
-    <rect class="node hub" x="675" y="276" width="249" height="88" rx="10"/>
-    <text class="heading" x="800" y="313" text-anchor="middle">Israel Central</text>
-    <text class="body" x="800" y="338" text-anchor="middle">Azure VPN Gateway</text>
-    <rect class="node" x="375" y="208" width="210" height="54" rx="10"/>
-    <text class="heading" x="480" y="230" text-anchor="middle">Google Cloud (GCP)</text>
-    <rect class="node" x="375" y="383" width="210" height="54" rx="10"/>
-    <text class="heading" x="480" y="405" text-anchor="middle">On-premises</text>
-  </g>
+  <rect x="1" y="1" width="958" height="628" rx="18" fill="#f7fafc" stroke="#bcccdc"/>
+  <text class="title" x="36" y="48">How on-premises reaches AKS 1</text>
+  <text class="body" x="36" y="76">One destination prefix: <tspan class="mono">10.42.128.0/17</tspan></text>
+  <rect x="36" y="100" width="888" height="76" rx="10" fill="#eaf1f8"/>
+  <text class="note" x="36" y="207">Both site-to-site VPNs and eBGP sessions stay up. eBGP exchanges routes between different ASes.</text>
 
-  <g id="west-staying-spokes">
-    <rect class="spoke" x="36" y="412" width="249" height="34" rx="6"/>
-    <text class="body" x="48" y="434">AKS 2: 10.43.0.0/17</text>
-    <rect class="spoke" x="36" y="454" width="249" height="34" rx="6"/>
-    <text class="body" x="48" y="476">AKS 3: 10.43.128.0/17</text>
-    <text class="note" x="36" y="512">AKS 2 and 3 stay in West Europe.</text>
-  </g>
+  <path class="vpn" d="M288 305 H381 M579 305 H672"/>
+  <rect class="node" x="36" y="251" width="252" height="99" rx="10"/>
+  <rect class="node" x="381" y="251" width="198" height="99" rx="10"/>
+  <rect class="node" x="672" y="251" width="252" height="99" rx="10"/>
+  <text class="heading" x="162" y="283" text-anchor="middle">West Europe</text>
+  <text class="heading" x="480" y="283" text-anchor="middle">On-premises</text>
+  <text class="heading" x="798" y="283" text-anchor="middle">Israel Central</text>
+  <text class="body mono" x="162" y="309" text-anchor="middle">AS 65010</text>
+  <text class="body mono" x="480" y="309" text-anchor="middle">AS 65060</text>
+  <text class="body mono" x="798" y="309" text-anchor="middle">AS 65020</text>
+  <text class="note" x="480" y="332" text-anchor="middle">FRR router</text>
+  <text class="note" x="334" y="273" text-anchor="middle">VPN + eBGP</text>
+  <text class="note" x="626" y="273" text-anchor="middle">VPN + eBGP</text>
+
+  <rect class="node" x="36" y="375" width="888" height="139" rx="10"/>
+  <text class="heading" x="54" y="403">On-premises BGP paths for the /17</text>
+  <text class="note" x="54" y="431">VPN peer</text>
+  <text class="note" x="266" y="431">Received AS path</text>
+  <text class="note" x="528" y="431">Example LOCAL_PREF</text>
+  <text class="note" x="730" y="431">Forwarding</text>
+  <path d="M54 441 H906" stroke="#bcccdc"/>
+  <text class="body" x="54" y="465">West Europe</text>
+  <text class="body" x="54" y="493">Israel Central</text>
 
   <g id="before" class="phase-one">
-    <text class="heading" x="56" y="136">1 / West Europe advertises 10.42.128.0/17 to both peers</text>
-    <text class="body" x="56" y="161">AKS 1, 2 and 3 all start in West Europe. Follow AKS 1's route.</text>
-    <g id="west-aks1">
-      <rect class="moving-spoke" x="36" y="370" width="249" height="34" rx="6"/>
-      <text class="body" x="48" y="392">AKS 1: 10.42.128.0/17</text>
-    </g>
-    <use href="#west-gcp" class="update"/>
-    <use href="#west-onprem" class="update"/>
-    <use href="#via-west" x="480" y="251"/>
-    <use href="#via-west" x="480" y="426"/>
-    <use href="#prefix-token" class="route-message route-token">
-      <animateMotion dur="3s" repeatCount="indefinite"><mpath href="#west-gcp"/></animateMotion>
-    </use>
-    <use href="#prefix-token" class="route-message route-token">
-      <animateMotion dur="3s" repeatCount="indefinite"><mpath href="#west-onprem"/></animateMotion>
-    </use>
+    <text class="heading" x="54" y="131">1 / Before migration: prefer West Europe</text>
+    <text class="body" x="54" y="156">On-premises learns the same /17 from both peers. Only West Europe originates it.</text>
+    <text class="note selected" x="162" y="332" text-anchor="middle">AKS 1 active here</text>
+    <text class="note" x="798" y="332" text-anchor="middle">Relays the West Europe route</text>
+    <use href="#west-update" class="advertisement motion"/>
+    <use href="#israel-update" class="advertisement motion"/>
+    <use href="#west-traffic" class="traffic"/>
+    <use href="#west-traffic" class="traffic flow motion"/>
+    <text class="body mono" x="266" y="465">65010</text>
+    <text class="body mono" x="266" y="493">65020 65070 65010</text>
+    <text class="body mono" x="528" y="465">200</text>
+    <text class="body mono" x="528" y="493">100</text>
+    <text class="body selected" x="730" y="465">Selected</text>
+    <text class="body" x="730" y="493">Alternate</text>
+    <text class="note" x="36" y="542">In the recorded baseline, Israel Central learned the route via the GCP emulator (AS 65070).</text>
   </g>
-  <g id="cutover" class="phase-two">
-    <text class="heading" x="56" y="136">2 / West Europe withdraws 10.42.128.0/17 from both peers</text>
-    <text class="body" x="56" y="161">Wait for both peers to lose this route. AKS 2 and 3 stay advertised.</text>
-    <g id="west-aks1-withdrawing">
-      <rect class="withdrawing-spoke" x="36" y="370" width="249" height="34" rx="6"/>
-      <text class="note" x="48" y="392">AKS 1: 10.42.128.0/17 withdrawing</text>
-    </g>
-    <use href="#west-gcp" class="update withdraw"/>
-    <use href="#west-onprem" class="update withdraw"/>
-    <use href="#route-absent" x="480" y="251"/>
-    <use href="#route-absent" x="480" y="426"/>
-    <use href="#prefix-token" class="route-message withdraw-token">
-      <animateMotion dur="3s" repeatCount="indefinite"><mpath href="#west-gcp"/></animateMotion>
-    </use>
-    <use href="#prefix-token" class="route-message withdraw-token">
-      <animateMotion dur="3s" repeatCount="indefinite"><mpath href="#west-onprem"/></animateMotion>
-    </use>
+  <g id="withdrawal" class="phase-two">
+    <text class="heading" x="54" y="131">2 / Cutover: withdraw before re-advertising</text>
+    <text class="body" x="54" y="156">Verify the West Europe route and its relayed copy disappear before attaching the Israel spoke.</text>
+    <text class="note absent" x="162" y="332" text-anchor="middle">AKS 1 route withdrawn</text>
+    <text class="note" x="798" y="332" text-anchor="middle">Replacement still isolated</text>
+    <text class="body absent" x="266" y="465">No /17</text>
+    <text class="body absent" x="266" y="493">No /17</text>
+    <text class="body" x="528" y="465">Not applicable</text>
+    <text class="body" x="528" y="493">Not applicable</text>
+    <text class="body absent" x="730" y="465">No /17 selected</text>
+    <text class="note" x="36" y="542">The lab is break-before-make: the /17 is temporarily absent even though the sessions stay up.</text>
   </g>
   <g id="after" class="phase-three">
-    <text class="heading" x="56" y="136">3 / Israel Central advertises the same 10.42.128.0/17</text>
-    <text class="body" x="56" y="161">Both peers now learn AKS 1 from Israel Central; AKS 2 and 3 still use West Europe.</text>
-    <g id="israel-aks1">
-      <rect class="moving-spoke" x="675" y="370" width="249" height="34" rx="6"/>
-      <text class="body" x="687" y="392">AKS 1: 10.42.128.0/17</text>
-      <text class="note" x="675" y="428">Replacement cluster now active.</text>
-    </g>
-    <use href="#west-gcp" class="update"/>
-    <use href="#west-onprem" class="update"/>
-    <use href="#israel-gcp" class="update"/>
-    <use href="#israel-onprem" class="update"/>
-    <use href="#via-israel" x="480" y="251"/>
-    <use href="#via-israel" x="480" y="426"/>
-    <use href="#prefix-token" class="route-message route-token">
-      <animateMotion dur="3s" repeatCount="indefinite"><mpath href="#israel-gcp"/></animateMotion>
-    </use>
-    <use href="#prefix-token" class="route-message route-token">
-      <animateMotion dur="3s" repeatCount="indefinite"><mpath href="#israel-onprem"/></animateMotion>
-    </use>
+    <text class="heading" x="54" y="131">3 / After migration: prefer Israel Central</text>
+    <text class="body" x="54" y="156">Israel Central originates the /17. West Europe can learn it via the inter-hub VPN and relay it.</text>
+    <text class="note" x="162" y="332" text-anchor="middle">Can relay the Israel route</text>
+    <text class="note selected" x="798" y="332" text-anchor="middle">AKS 1 active here</text>
+    <use href="#west-update" class="advertisement motion"/>
+    <use href="#israel-update" class="advertisement motion"/>
+    <use href="#israel-traffic" class="traffic"/>
+    <use href="#israel-traffic" class="traffic flow motion"/>
+    <text class="body mono" x="266" y="465">65010 65020</text>
+    <text class="body mono" x="266" y="493">65020</text>
+    <text class="body mono" x="528" y="465">100</text>
+    <text class="body mono" x="528" y="493">200</text>
+    <text class="body" x="730" y="465">Backup if learned</text>
+    <text class="body selected" x="730" y="493">Selected</text>
+    <text class="note" x="36" y="542">The lab verified the West Europe backup when the direct Israel BGP session was shut for a drill.</text>
   </g>
 
-  <path class="vpn" d="M36 551 H60"/>
-  <text class="body" x="70" y="556">S2S VPN + BGP stays up on all four links</text>
-  <path d="M401 551 H425" stroke="#0078d4" stroke-width="3" marker-end="url(#advertise)"/>
-  <text class="body" x="435" y="556">Advertised /17 routes</text>
-  <path d="M650 551 H674" stroke="#9a5a00" stroke-width="3" marker-end="url(#withdraw)"/>
-  <text class="body" x="684" y="556">AKS 1 /17 withdrawal</text>
-  <path d="M36 583 H924" stroke="#bcccdc"/>
-  <text class="body" x="36" y="613">Three /17s in West Europe &#8594; withdraw AKS 1 only &#8594; two in West Europe, one in Israel Central</text>
-  <text class="note" x="36" y="642">Prefixes and timing are illustrative. Wait for route verification, not a timer.</text>
-  <text class="note" x="36" y="667">AKS 1's /17 can be temporarily unreachable. Inter-region links are outside this view.</text>
+  <path d="M36 570 H65" class="advertisement"/>
+  <text class="note" x="76" y="575">BGP advertisement toward on-premises</text>
+  <path d="M419 570 H448" class="traffic"/>
+  <text class="note" x="459" y="575">Traffic from on-premises toward AKS</text>
+  <text class="note" x="36" y="607">Higher LOCAL_PREF wins among eligible BGP paths. The lab used the shorter AS path, not this example policy.</text>
 </svg>
