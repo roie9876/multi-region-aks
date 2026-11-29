@@ -90,6 +90,10 @@ After cutover, West Europe may still re-advertise an Israel-learned **transit pa
 
 **No UDR is needed for BGP exchange or basic reachability** when the expected routes propagate correctly. BGP does not insert Azure Firewall. For an inspected flow, configure the forward and return paths through the same stateful firewall. See [Azure Firewall hybrid routing](https://learn.microsoft.com/en-us/azure/firewall/tutorial-hybrid-portal-policy) and [Azure route selection](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-networks-udr-overview).
 
+**From a remote site to an Azure spoke:** On-premises or GCP traffic arrives over a site-to-site VPN. After the Azure VPN Gateway decapsulates it, the route table associated with `GatewaySubnet` determines the next hop for the packet's **destination IP**. For an inspected spoke, add a UDR for that destination prefix with next-hop type `Virtual appliance` and the local Azure Firewall's private IP. The gateway then sends matching traffic to the firewall before it reaches the spoke. For example, while West Europe hosts AKS 1, the gateway route is `10.42.128.0/17 -> 10.42.0.68` (West Europe Azure Firewall).
+
+**From the spoke back out:** On the AKS node subnet, use specific routes for the remote-site prefixes so replies traverse the same firewall. For AKS-initiated internet traffic, put `0.0.0.0/0 -> Azure Firewall` on the **AKS node subnet**, not on `GatewaySubnet`, and use the AKS `userDefinedRouting` outbound type.
+
 | Where | UDR when inspection is required |
 |---|---|
 | Destination hub's `GatewaySubnet` | For VPN-to-local-spoke inspection, route each **local destination** spoke prefix to the local Azure Firewall private IP (`Virtual appliance`). Keep gateway route propagation enabled; do not put a `0.0.0.0/0` UDR here. Remove or adjust any stale West Europe local-spoke UDR for `10.42.128.0/17` and add the Israel equivalent if inspection is required. |
