@@ -26,6 +26,14 @@ On the runner, set `ARM_SUBSCRIPTION_ID`, `ARM_CLIENT_ID` and `LAB_STATE_ACCOUNT
 
 The [management Terraform root](./infra/management/main.tf) is the first implementation layer. Its initial apply uses admin credentials and local bootstrap state because the private Blob backend does not exist yet. Preserve that state securely; do not commit it or rerun bootstrap with an empty state. Future lab roots should run from the private runner with managed identity and a separate Blob state key per root. Grant the runner provisioning rights only on the relevant lab resource groups when those layers are prepared.
 
+On a clean rebuild after teardown, the original West Europe and Sweden Key Vault names may still be reserved by soft delete. Set `key_vault_name` to a new globally unique name in each affected root's private Terraform inputs rather than restoring the deleted vaults. Keep that input on subsequent plans so Terraform retains the new vault.
+
+On a clean pre-migration deployment, set `enable_israel_access=false` in the access root to omit the Israel resource group and role assignments. Enable it when staging Israel Central. Do not turn it off on a deployment with resources in the Israel group.
+
+With West Europe steering VPN traffic for the Sweden web probe through its firewall, set `west_firewall_private_ip` in the Sweden workload root. Its route table sends responses to the branch client networks through the same firewall rather than directly back to the VPN gateway.
+
+With browser-probe inspection enabled in both Azure hubs, the probe subnets route traffic to the remote probes through their regional firewalls. The Sweden probe also returns traffic to the Israel probe through the West Europe firewall. Verify HTTP in both directions between the West Europe and Israel probes, plus Israel-to-Sweden HTTP; an established BGP session alone does not verify these paths.
+
 If Terraform times out creating Bastion, check its Azure provisioning state before running another apply. While it is `Updating`, do not attempt to recreate it. If it reaches `Succeeded` and is missing from Terraform state, import its Azure resource ID as `azurerm_bastion_host.management` into the **existing** management state, then review a fresh plan. If Azure reports `Failed`, inspect the Azure operation error before retrying.
 
 Use **Azure Bastion** to connect to the private runner as `labadmin`. SSH through Bastion and execution of Terraform on the VM were verified after the Bastion-only retry. If Bastion is unavailable, an authorized operator can use **Azure VM Run Command** on `vm-aks-migration-lab-mgmt` without exposing SSH publicly. Run Terraform as `labadmin` from a directory that account can access; Run Command starts as root. Use the runner's managed identity for backend access and review the saved plan before applying. The fallback was verified by creating and removing a `terraform_data` test resource in a separate private Blob state key.

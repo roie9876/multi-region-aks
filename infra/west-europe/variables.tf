@@ -50,6 +50,12 @@ variable "blob_private_dns_zone_name" {
   description = "Existing Blob Storage Private DNS zone name in the management resource group."
 }
 
+variable "key_vault_name" {
+  type        = string
+  default     = null
+  description = "Optional fresh name when the default lab vault is still soft-deleted."
+}
+
 variable "vault_private_dns_zone_name" {
   type        = string
   default     = "privatelink.vaultcore.azure.net"

@@ -28,7 +28,7 @@ resource "azurerm_route_table" "browser_inspection" {
     }
     workload = {
       subnet_id = azurerm_subnet.workloads.id
-      prefixes  = concat(["10.60.0.0/24", "10.70.0.0/24"], var.inspect_aks1_private_traffic ? local.aks1_address_space : [])
+      prefixes  = concat(["10.60.0.0/24", "10.70.0.0/24", "10.43.2.10/32", "10.44.1.5/32"], var.inspect_aks1_private_traffic ? local.aks1_address_space : [])
     }
   } : {}
 

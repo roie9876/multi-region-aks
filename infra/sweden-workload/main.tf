@@ -106,6 +106,12 @@ variable "linux_vm_size" {
   description = "VM SKU for the private Linux HTTP probe VM."
 }
 
+variable "key_vault_name" {
+  type        = string
+  default     = null
+  description = "Optional fresh name when the default lab vault is still soft-deleted."
+}
+
 variable "key_vault_purge_protection_enabled" {
   type        = bool
   default     = true
@@ -197,7 +203,7 @@ resource "azurerm_subnet" "endpoints" {
 variable "west_firewall_private_ip" {
   type        = string
   default     = null
-  description = "West Europe firewall next hop for the Sweden web probe return path to active West Europe AKS 1."
+  description = "West Europe firewall next hop for inspected Sweden probe traffic to AKS 1, the branch clients, and the Israel probe."
 }
 
 resource "azurerm_route_table" "aks1_probe_return" {
@@ -212,6 +218,20 @@ resource "azurerm_route_table" "aks1_probe_return" {
     address_prefix         = "10.42.129.0/24"
     next_hop_type          = "VirtualAppliance"
     next_hop_in_ip_address = var.west_firewall_private_ip
+  }
+
+  dynamic "route" {
+    for_each = {
+      onprem = "10.60.0.0/24"
+      gcp    = "10.70.0.0/24"
+      israel = "10.42.17.10/32"
+    }
+    content {
+      name                   = route.key
+      address_prefix         = route.value
+      next_hop_type          = "VirtualAppliance"
+      next_hop_in_ip_address = var.west_firewall_private_ip
+    }
   }
 }
 
@@ -405,7 +425,7 @@ resource "azurerm_private_endpoint" "blob" {
 }
 
 resource "azurerm_key_vault" "workload" {
-  name                          = "kv-aksmigse-${local.name_suffix}"
+  name                          = coalesce(var.key_vault_name, "kv-aksmigse-${local.name_suffix}")
   resource_group_name           = data.azurerm_resource_group.workload.name
   location                      = local.location
   sku_name                      = "standard"

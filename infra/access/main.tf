@@ -12,6 +12,12 @@ variable "subscription_id" {
   type = string
 }
 
+variable "enable_israel_access" {
+  type        = bool
+  default     = true
+  description = "Create the Israel Central resource group and runner permissions when staging the migration."
+}
+
 provider "azurerm" {
   features {}
   subscription_id                 = var.subscription_id
@@ -24,12 +30,12 @@ data "azurerm_user_assigned_identity" "runner" {
 }
 
 locals {
-  groups = {
+  baseline_groups = {
     we        = "westeurope"
-    il        = "israelcentral"
     se        = "swedencentral"
     emulators = "swedencentral"
   }
+  groups = merge(local.baseline_groups, var.enable_israel_access ? { il = "israelcentral" } : {})
 }
 
 resource "azurerm_resource_group" "baseline" {
@@ -77,7 +83,13 @@ resource "azurerm_role_assignment" "aks_network_delegation" {
   CONDITION
 }
 
+moved {
+  from = azurerm_role_assignment.aks_network_delegation_il
+  to   = azurerm_role_assignment.aks_network_delegation_il[0]
+}
+
 resource "azurerm_role_assignment" "aks_network_delegation_il" {
+  count                = var.enable_israel_access ? 1 : 0
   scope                = azurerm_resource_group.baseline["il"].id
   role_definition_name = "Role Based Access Control Administrator"
   principal_id         = data.azurerm_user_assigned_identity.runner.principal_id

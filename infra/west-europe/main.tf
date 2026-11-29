@@ -515,7 +515,7 @@ resource "azurerm_private_endpoint" "blob" {
 }
 
 resource "azurerm_key_vault" "we" {
-  name                          = "kv-aksmig-we-${local.sub_hash_10}"
+  name                          = coalesce(var.key_vault_name, "kv-aksmig-we-${local.sub_hash_10}")
   resource_group_name           = data.azurerm_resource_group.west_europe.name
   location                      = local.location
   sku_name                      = "standard"
