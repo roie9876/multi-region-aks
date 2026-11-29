@@ -86,6 +86,8 @@ After cutover, West Europe may still re-advertise an Israel-learned **transit pa
 
 ### Where to put UDRs
 
+![Israel Central hub, AKS spoke and DNS spoke: the AKS node subnet has the firewall default route; GatewaySubnet and DNS inbound use specific routes, and the firewall subnet needs no UDR for the illustrated flows.](./architecture/07-hub-spoke-udr.svg)
+
 **No UDR is needed for BGP exchange or basic reachability** when the expected routes propagate correctly. BGP does not insert Azure Firewall. For an inspected flow, configure the forward and return paths through the same stateful firewall. See [Azure Firewall hybrid routing](https://learn.microsoft.com/en-us/azure/firewall/tutorial-hybrid-portal-policy) and [Azure route selection](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-networks-udr-overview).
 
 | Where | UDR when inspection is required |

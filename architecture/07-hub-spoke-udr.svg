@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="660" viewBox="0 0 1040 660" role="img" aria-labelledby="title description">
+  <title id="title">Where UDRs belong in the Azure hub and spokes</title>
+  <desc id="description">Israel Central after AKS 1 cutover. GatewaySubnet uses a specific route for the AKS spoke to Azure Firewall, with no default UDR. The AKS node subnet uses a default route and specific private routes to Azure Firewall. The DNS inbound subnet routes replies to AKS nodes through Azure Firewall. The firewall subnet requires no custom route for these flows, and no DNS outbound subnet UDR is shown in Terraform.</desc>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #102a43; }
+    .title { font-size: 30px; font-weight: 700; }
+    .heading { font-size: 18px; font-weight: 700; }
+    .body { font-size: 15px; }
+    .note { font-size: 13px; fill: #334e68; }
+    .mono { font-family: ui-monospace, monospace; }
+    .vnet { stroke-width: 2; }
+    .subnet { fill: #fff; stroke: #829ab1; stroke-dasharray: 5 4; }
+    .endpoint { fill: #fff4e5; stroke: #d3a25d; }
+    .udr { fill: #005a9e; font-weight: 700; }
+    .none { fill: #52657a; font-weight: 700; }
+    .link { stroke: #52657a; stroke-width: 2.5; fill: none; }
+    .peering { stroke: #725795; stroke-dasharray: 5 4; }
+  </style>
+  <rect x="1" y="1" width="1038" height="658" rx="18" fill="#f7fafc" stroke="#bcccdc"/>
+  <text class="title" x="30" y="48">Where UDRs belong in the hub and spokes</text>
+  <text class="body" x="30" y="77">Israel Central after AKS 1 cutover <tspan fill="#52657a">|</tspan> Selected routes for internet, VPN and DNS flows</text>
+  <rect x="30" y="96" width="980" height="39" rx="8" fill="#fff5ce"/>
+  <text class="note" x="46" y="121">Route tables attach to subnets, not entire VNets. Solid boxes are VNets; dashed boxes are subnets. FW = Azure Firewall.</text>
+
+  <g id="links">
+    <path class="link" d="M170 226 H222"/>
+    <text class="note" x="195" y="217" text-anchor="middle">VPN</text>
+    <path class="link" d="M222 375 H170"/>
+    <path class="link peering" d="M535 219 H670 M535 382 H670"/>
+    <text class="note" x="602" y="209" text-anchor="middle">VNet peering</text>
+    <text class="note" x="602" y="372" text-anchor="middle">VNet peering</text>
+  </g>
+  <g id="external">
+    <rect class="endpoint" x="30" y="196" width="140" height="60" rx="9"/>
+    <text class="heading" x="100" y="222" text-anchor="middle">On-prem / GCP</text>
+    <text class="note" x="100" y="241" text-anchor="middle">Private traffic</text>
+    <rect class="endpoint" x="30" y="345" width="140" height="60" rx="9"/>
+    <text class="heading" x="100" y="371" text-anchor="middle">Internet</text>
+    <text class="note" x="100" y="390" text-anchor="middle">Public HTTPS</text>
+  </g>
+  <g id="hub">
+    <rect class="vnet" x="222" y="155" width="313" height="344" rx="12" fill="#eaf3ff" stroke="#79a5cf"/>
+    <text class="heading" x="240" y="181">Hub VNet</text>
+    <rect class="subnet" x="239" y="196" width="279" height="128" rx="8"/>
+    <text class="heading" x="253" y="222">GatewaySubnet</text>
+    <text class="body" x="253" y="244">VPN Gateway (BGP)</text>
+    <text class="body udr mono" x="253" y="269">10.42.128.0/17 &#8594; FW</text>
+    <text class="note" x="253" y="291">Specific prefixes; no default UDR</text>
+    <text class="note" x="253" y="311">BGP route propagation stays enabled</text>
+    <rect class="subnet" x="239" y="342" width="279" height="138" rx="8"/>
+    <text class="heading" x="253" y="368">AzureFirewallSubnet</text>
+    <text class="body" x="253" y="391">Azure Firewall</text>
+    <text class="body none" x="253" y="417">No UDR needed for these flows</text>
+    <text class="note" x="253" y="439">Uses system and learned BGP routes</text>
+    <text class="note" x="253" y="459">Inspects and SNATs public egress</text>
+  </g>
+  <g id="aks-spoke">
+    <rect class="vnet" x="670" y="155" width="340" height="177" rx="12" fill="#eaf7ed" stroke="#80ab87"/>
+    <text class="heading" x="686" y="181">AKS 1 spoke VNet &#183; 10.42.128.0/17</text>
+    <rect class="subnet" x="686" y="193" width="308" height="124" rx="8"/>
+    <text class="heading" x="700" y="217">Node subnet &#183; 10.42.129.0/24</text>
+    <text class="body udr mono" x="700" y="242">0.0.0.0/0 &#8594; FW</text>
+    <text class="note udr" x="700" y="264">Branch CIDRs + DNS inbound /32 &#8594; FW</text>
+    <text class="note" x="700" y="291">AKS outbound type: userDefinedRouting</text>
+  </g>
+  <g id="dns-spoke">
+    <rect class="vnet" x="670" y="350" width="340" height="180" rx="12" fill="#f3edfb" stroke="#9c80bc"/>
+    <text class="heading" x="686" y="375">DNS spoke VNet &#183; 10.42.18.0/24</text>
+    <rect class="subnet" x="686" y="389" width="308" height="59" rx="8"/>
+    <text class="body" x="700" y="410">Private Resolver inbound &#183; 10.42.18.4</text>
+    <text class="note udr" x="700" y="432">AKS replies: 10.42.129.0/24 &#8594; FW</text>
+    <rect class="subnet" x="686" y="456" width="308" height="59" rx="8"/>
+    <text class="body" x="700" y="477">Resolver outbound &#183; 10.42.18.16/28</text>
+    <text class="note none" x="700" y="499">No UDR shown in Terraform</text>
+  </g>
+
+  <g id="flows">
+    <rect x="30" y="547" width="980" height="96" rx="9" fill="#fff" stroke="#bcccdc"/>
+    <text class="body" x="46" y="571"><tspan class="udr">Public HTTPS:</tspan> AKS node &#8594; FW &#8594; Internet. The node subnet's default UDR selects the firewall.</text>
+    <text class="body" x="46" y="597"><tspan class="udr">Private over VPN:</tspan> Branch &#8596; VPN Gateway &#8596; FW &#8596; AKS 1. Specific UDRs steer both directions.</text>
+    <text class="body" x="46" y="623"><tspan class="udr">DNS (UDP/TCP 53):</tspan> AKS CoreDNS &#8596; FW &#8596; Resolver inbound. Outbound forwarding is a separate query.</text>
+  </g>
+</svg>
