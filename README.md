@@ -128,7 +128,9 @@ Check for overlap with on-premises and GCP ranges. Size the node, pod, and servi
 
 ### Why two private resolvers?
 
-**One resolver can answer for all three regions. The lab uses two for resiliency and to give each AKS region a local DNS endpoint.** West Europe and Israel Central each have an Azure DNS Private Resolver in a regional DNS spoke. Both resolver VNets link to the **same Azure Private DNS zones**, so either resolver can return the private IP of a service in West Europe, Israel Central, or Sweden Central. For example, neither resolver has to forward a query to Sweden to look up the Sweden Foundry private endpoint.
+**Two resolvers are required, even without a failover requirement, if workloads in both regions must use Azure-provided DNS with forwarding rulesets linked directly to their VNets.** Azure only supports ruleset links within the same region, so that design needs a resolver and ruleset in both West Europe and Israel Central. If workloads can send queries to a reachable resolver's inbound endpoint instead, one resolver can serve all three regions.
+
+The lab uses two resolvers to give each AKS region a local inbound endpoint and to support DNS failover. Both resolver VNets link to the **same Azure Private DNS zones**, so either resolver can return the private IP of a service in West Europe, Israel Central, or Sweden Central without forwarding the lookup to the service's region.
 
 With only West Europe, clients that rely on its resolver lose that DNS path if the region or the path to its inbound endpoint becomes unavailable. On-premises DNS can use the Israel inbound endpoint as a second target for the same conditional forwarders. Azure workloads normally use their local resolver; cross-region fallback for those workloads must be configured and tested separately. The [DNS failover tutorial](https://docs.azure.cn/en-us/dns/tutorial-dns-private-resolver-failover) illustrates the two-inbound-endpoint pattern. The lab verified DNS resolution from both AKS regions, but the BGP failover drill did **not** verify automatic DNS failover.
 
