@@ -126,11 +126,25 @@ Check for overlap with on-premises and GCP ranges. Size the node, pod, and servi
 
 ## DNS across West Europe, Israel Central, and Sweden Central
 
+### Why two private resolvers?
+
+**One resolver can answer for all three regions. We use two for resiliency, not name coverage.** West Europe and Israel Central each have an Azure DNS Private Resolver in a regional DNS spoke. Both resolver VNets link to the **same Azure Private DNS zones**, so either resolver can return the private IP of a service in West Europe, Israel Central, or Sweden Central. For example, neither resolver has to forward a query to Sweden to look up the Sweden Foundry private endpoint.
+
+With only West Europe, clients that rely on its resolver lose that DNS path if the region or the path to its inbound endpoint becomes unavailable. On-premises DNS can use the Israel inbound endpoint as a second target for the same conditional forwarders. Azure workloads normally use their local resolver; cross-region fallback for those workloads must be configured and tested separately. The [DNS failover tutorial](https://docs.azure.cn/en-us/dns/tutorial-dns-private-resolver-failover) illustrates the two-inbound-endpoint pattern. The lab verified DNS resolution from both AKS regions, but the BGP failover drill did **not** verify automatic DNS failover.
+
+### Inbound and outbound DNS
+
+| What the client asks for | How the query is answered |
+|---|---|
+| **On-premises → Azure private name**, such as a Blob endpoint | The client asks its on-premises DNS server. A conditional forwarder sends the query to a reachable Azure resolver **inbound endpoint**. Azure DNS resolves the name using the linked private zone. This lookup does not need an outbound endpoint. |
+| **Azure → Azure private name**, such as the Sweden Foundry endpoint | In the lab, AKS CoreDNS forwards selected names to the local resolver's **inbound endpoint**. The resolver answers from the same linked private zones. CoreDNS still resolves Kubernetes service names locally. |
+| **Azure → on-premises or GCP name**, such as `web.onprem.lab.internal` | CoreDNS sends the query to the local resolver's **inbound endpoint**. The forwarding ruleset linked to the resolver VNet matches `onprem.lab.internal` (or `gcp.lab.internal`). The resolver's **outbound endpoint** sends a **new DNS query** to the DNS server configured for that suffix over the private network. The resolver returns the answer to CoreDNS. The outbound subnet needs a working route to that DNS server, with UDP/TCP 53 permitted and a return path. |
+
+For Private Link, follow the [service-specific conditional forwarding guidance](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-dns-integration). For example, forward `blob.core.windows.net` so Azure DNS can follow the public CNAME to the linked `privatelink.blob.core.windows.net` zone.
+
 ![Animated DNS walkthrough: West Europe answers both Blob lookups. When its VPN goes down, on-premises DNS times out and retries through Israel Central, which returns the same private IP.](./architecture/04-onprem-blob-dns-animation.svg)
 
 [Static diagram](./architecture/04-onprem-blob-dns.png) · [Interactive walkthrough](./architecture/04-onprem-blob-dns.html) — download the HTML file and open it in a browser to replay all three queries through either resolver.
-
-Deploy one Azure DNS Private Resolver in the West Europe DNS spoke and another in Israel Central's DNS spoke. Link **the same Private DNS zone resources** to both resolver VNets: private application zones, the relevant AKS private API zones, and the Private Link zones for Foundry, Blob Storage, and Key Vault. Both resolvers can return the private IP for Sweden Foundry without forwarding the DNS query to Sweden. For Private Link, follow the [service-specific conditional forwarding guidance](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-dns-integration); where required, forward the service's **public DNS zone** so Azure can follow the public-to-private CNAME chain.
 
 ### Migrate the existing on-premises forwarder
 
