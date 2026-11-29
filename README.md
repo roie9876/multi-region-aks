@@ -28,9 +28,9 @@ The snapshot shows deployed network ranges and private addresses already documen
 
 ### Animated BGP cutover
 
-![On-premises learns the AKS 1 /17 over both VPNs before migration. It prefers West Europe, loses the /17 during withdrawal, then prefers Israel Central. Both on-premises VPNs stay up.](./architecture/03-prefix-cutover-animation.svg)
+![Four BGP sites: GCP, West Europe, Israel Central, and on-premises. Sweden peers with West Europe without BGP. AKS 1's /17 moves from West Europe to Israel Central after withdrawal; AKS 2 stays in West Europe.](./architecture/03-prefix-cutover-animation.svg)
 
-[Open the animation on its own](./architecture/03-prefix-cutover-animation.svg). The moving labels are BGP updates toward the on-premises router; the green arrow shows traffic going the other way toward AKS. The on-premises FRR router (AS `65060`) uses **eBGP** to exchange routes over separate site-to-site VPNs with West Europe (AS `65010`) and Israel Central (AS `65020`). These are eBGP sessions because the peers are in different autonomous systems. The GCP emulator (AS `65070`) appears in the recorded pre-cutover AS path, but its VPNs are outside the animation.
+[Open the animation on its own](./architecture/03-prefix-cutover-animation.svg). The on-premises FRR router (AS `65060`) and the GCP emulator (AS `65070`) each have separate VPNs to West Europe (AS `65010`) and Israel Central (AS `65020`). These are **eBGP** sessions because the peers are in different autonomous systems. All five VPNs, including the inter-hub link, stay up. The moving labels focus on BGP updates toward on-premises, and the green arrow shows its selected traffic path toward AKS. The highlighted AKS 1 spoke changes regions; the lab activates a separate replacement cluster rather than moving the existing cluster.
 
 | Phase | From West Europe | From Israel Central | On-premises forwarding |
 |---|---|---|---|
@@ -39,6 +39,8 @@ The snapshot shows deployed network ranges and private addresses already documen
 | After migration | `65010 65020` — backup via the inter-hub VPN, verified in the failover drill; example **100** | `65020` — new origin; example **200** | Direct to Israel Central |
 
 **Two paths do not mean two origins.** Both on-premises VPNs and their eBGP sessions stay up during the migration, but the lab withdraws the West Europe origin and verifies that the `/17` is gone before attaching the Israel replacement. The AS paths are documented in the [runbook](./LAB-RUNBOOK.md#first-rehearsal-and-rollback) and [lab report](./LAB-REPORT.md#2-bgp-and-packet-routing).
+
+**The Azure hubs have their own VNet-to-VNet VPN with eBGP.** After cutover, West Europe can learn Israel Central's `/17` over this link and advertise it back to on-premises as a backup. This is separate from the [Global VNet Peering](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-network-peering-overview) between West Europe and Sweden Central. Peering adds routes to the directly peered VNet's address space; it does not, by itself, exchange BGP routes or provide transit to other spokes.
 
 **LOCAL_PREF is an optional on-premises policy, not what drove the lab cutover.** The lab selected the shorter direct AS path. To make that preference explicit, set a higher LOCAL_PREF on routes learned from the preferred neighbor, matching only `10.42.128.0/17`. Prefer West Europe before migration, then Israel Central once its direct route and application reachability are verified. This controls traffic **leaving on-premises**; it neither moves the prefix nor controls the return path. Check return routing separately, especially with stateful firewalls.
 
