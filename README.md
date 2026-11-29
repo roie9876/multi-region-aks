@@ -30,7 +30,7 @@ The snapshot shows deployed network ranges and private addresses already documen
 
 ![On-premises learns the AKS 1 /17 over both VPNs before migration. It prefers West Europe, loses the /17 during withdrawal, then prefers Israel Central. Both on-premises VPNs stay up.](./architecture/03-prefix-cutover-animation.svg)
 
-[Open the animation on its own](./architecture/03-prefix-cutover-animation.svg). It shows the cutover from the on-premises FRR router's point of view. The router (AS `65060`) uses **eBGP** to exchange routes over separate site-to-site VPNs with West Europe (AS `65010`) and Israel Central (AS `65020`). These are eBGP sessions because the peers are in different autonomous systems. The GCP emulator (AS `65070`) appears in the recorded pre-cutover AS path, but its VPNs are outside the animation.
+[Open the animation on its own](./architecture/03-prefix-cutover-animation.svg). The moving labels are BGP updates toward the on-premises router; the green arrow shows traffic going the other way toward AKS. The on-premises FRR router (AS `65060`) uses **eBGP** to exchange routes over separate site-to-site VPNs with West Europe (AS `65010`) and Israel Central (AS `65020`). These are eBGP sessions because the peers are in different autonomous systems. The GCP emulator (AS `65070`) appears in the recorded pre-cutover AS path, but its VPNs are outside the animation.
 
 | Phase | From West Europe | From Israel Central | On-premises forwarding |
 |---|---|---|---|
