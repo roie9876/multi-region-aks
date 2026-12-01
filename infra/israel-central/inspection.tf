@@ -10,6 +10,12 @@ variable "aks1_firewall_internet_egress" {
   description = "Route the active Israel AKS 1 cluster's public egress through Azure Firewall."
 }
 
+variable "israel_owns_aks1_prefix" {
+  type        = bool
+  default     = false
+  description = "Install Israel hub inspection routes for the migrating /17 only while Israel owns the prefix."
+}
+
 variable "inspect_browser_probe" {
   type    = bool
   default = false
@@ -20,17 +26,34 @@ variable "deny_onprem_browser_probe" {
   default = false
 }
 
+variable "allow_all_lab_firewall_traffic" {
+  type        = bool
+  default     = false
+  description = "Temporarily allow any traffic through the Israel lab firewall for troubleshooting."
+}
+
+module "portal_egress" {
+  source             = "../modules/portal-egress"
+  firewall_policy_id = azurerm_firewall_policy.hub.id
+  windows_ip         = local.windows_vm_ip
+}
+
 resource "azurerm_route_table" "browser_inspection" {
-  for_each = var.inspect_browser_probe ? {
-    gateway = {
-      subnet_id = azurerm_subnet.gateway.id
-      prefixes  = concat(["${local.probe_vm_ip}/32"], var.inspect_aks1_private_traffic ? local.aks1_address_space : [])
-    }
+  for_each = merge({
     workload = {
       subnet_id = azurerm_subnet.workloads.id
-      prefixes  = concat(["10.60.0.0/24", "10.70.0.0/24", "10.43.2.10/32", "10.44.1.5/32"], var.inspect_aks1_private_traffic ? local.aks1_address_space : [])
+      prefixes = concat(
+        ["0.0.0.0/0"],
+        var.inspect_browser_probe ? ["10.60.0.0/24", "10.70.0.0/24", "10.43.2.10/32", "10.44.1.5/32"] : [],
+        var.inspect_aks1_private_traffic && var.israel_owns_aks1_prefix ? local.aks1_address_space : []
+      )
     }
-  } : {}
+    }, var.inspect_browser_probe ? {
+    gateway = {
+      subnet_id = azurerm_subnet.gateway.id
+      prefixes  = concat(["${local.probe_vm_ip}/32"], var.inspect_aks1_private_traffic && var.israel_owns_aks1_prefix ? local.aks1_address_space : [])
+    }
+  } : {})
 
   name                          = "rt-${local.name}-browser-${each.key}"
   resource_group_name           = data.azurerm_resource_group.israel_central.name
@@ -49,26 +72,29 @@ resource "azurerm_route_table" "browser_inspection" {
 }
 
 resource "azurerm_subnet_route_table_association" "browser_inspection" {
-  for_each       = azurerm_route_table.browser_inspection
+  for_each       = var.inspect_browser_probe ? toset(["gateway", "workload"]) : toset(["workload"])
   subnet_id      = each.key == "gateway" ? azurerm_subnet.gateway.id : azurerm_subnet.workloads.id
-  route_table_id = each.value.id
+  route_table_id = azurerm_route_table.browser_inspection[each.key].id
+
+  depends_on = [module.portal_egress]
 }
 
 resource "azurerm_route_table" "aks1_inspection" {
   count                         = var.inspect_aks1_private_traffic ? 1 : 0
   name                          = "rt-${local.name}-aks1-inspection"
-  resource_group_name           = data.azurerm_resource_group.israel_central.name
+  resource_group_name           = azurerm_virtual_network.aks1.resource_group_name
   location                      = local.location
   bgp_route_propagation_enabled = true
 
   dynamic "route" {
     for_each = merge({
-      onprem = "10.60.0.0/24"
-      gcp    = "10.70.0.0/24"
-      probe  = "${local.probe_vm_ip}/32"
-      west   = "10.43.2.10/32"
-      sweden = "10.44.1.5/32"
-      dns    = "${local.dns_inbound_ip}/32"
+      onprem  = "10.60.0.0/24"
+      gcp     = "10.70.0.0/24"
+      probe   = "${local.probe_vm_ip}/32"
+      west    = "10.43.2.10/32"
+      sweden  = "10.44.1.5/32"
+      dns     = "${local.dns_inbound_ip}/32"
+      monitor = local.monitor_address_prefix
     }, var.aks1_firewall_internet_egress ? { internet = "0.0.0.0/0" } : {})
     content {
       name                   = route.key
@@ -95,7 +121,7 @@ resource "azurerm_subnet_route_table_association" "aks1_inspection" {
 resource "azurerm_route_table" "aks1_dns_return" {
   count                         = var.inspect_aks1_private_traffic ? 1 : 0
   name                          = "rt-${local.name}-aks1-dns-return"
-  resource_group_name           = data.azurerm_resource_group.israel_central.name
+  resource_group_name           = azurerm_virtual_network.dns.resource_group_name
   location                      = var.location
   bgp_route_propagation_enabled = true
 

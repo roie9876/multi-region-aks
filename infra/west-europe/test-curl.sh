@@ -3,9 +3,10 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 result=0
-for cluster in aks-aks-migration-lab-we-aks1 aks-aks-migration-lab-we-aks2; do
+for spoke in aks1 aks2; do
+  cluster="aks-aks-migration-lab-we-$spoke"
   printf '\n%s\n' "$cluster"
-  if ! response=$(az aks command invoke --resource-group rg-aks-migration-lab-we \
+  if ! response=$(az aks command invoke --resource-group "rg-aks-migration-lab-we-$spoke" \
     --name "$cluster" --file "$root/curl-targets.sh" \
     --command 'kubectl -n default exec -i lab-curl -- sh -s < curl-targets.sh' \
     --output json); then

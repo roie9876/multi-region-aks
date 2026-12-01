@@ -95,15 +95,15 @@ output "key_vault_private_ip" {
 }
 
 output "aks1_name" {
-  value = azurerm_kubernetes_cluster.aks["aks1"].name
+  value = var.deploy_aks1 ? azurerm_kubernetes_cluster.aks["aks1"].name : null
 }
 
 output "aks1_id" {
-  value = azurerm_kubernetes_cluster.aks["aks1"].id
+  value = var.deploy_aks1 ? azurerm_kubernetes_cluster.aks["aks1"].id : null
 }
 
 output "aks1_private_fqdn" {
-  value = azurerm_kubernetes_cluster.aks["aks1"].private_fqdn
+  value = var.deploy_aks1 ? azurerm_kubernetes_cluster.aks["aks1"].private_fqdn : null
 }
 
 output "windows_vm_name" {
@@ -146,7 +146,7 @@ output "dns_vnet" {
   value = {
     id             = azurerm_virtual_network.dns.id
     name           = azurerm_virtual_network.dns.name
-    resource_group = data.azurerm_resource_group.israel_central.name
+    resource_group = azurerm_virtual_network.dns.resource_group_name
   }
 }
 
@@ -154,6 +154,6 @@ output "aks1_vnet" {
   value = {
     id             = azurerm_virtual_network.aks1.id
     name           = azurerm_virtual_network.aks1.name
-    resource_group = data.azurerm_resource_group.israel_central.name
+    resource_group = azurerm_virtual_network.aks1.resource_group_name
   }
 }

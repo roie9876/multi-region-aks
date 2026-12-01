@@ -1,31 +1,12 @@
 variable "enable_ampls_lab" {
   type        = bool
-  default     = false
-  description = "Deploy the Israel Central AMPLS migration lab and collect AKS1 container logs in the selected test workspace."
-}
-
-variable "enable_regional_ampls_workspace" {
-  type        = bool
-  default     = false
-  description = "With enable_ampls_lab, create an Israel Central workspace and move Israel AKS1 collection to it."
-}
-
-variable "ampls_workspace_resource_group_name" {
-  type        = string
-  default     = "rg-aks-migration-lab-we"
-  description = "Resource group containing the dedicated AMPLS test workspace from the West Europe root."
-}
-
-data "azurerm_log_analytics_workspace" "ampls" {
-  count               = var.enable_ampls_lab && !var.enable_regional_ampls_workspace ? 1 : 0
-  name                = "log-aks-migration-lab-ampls"
-  resource_group_name = var.ampls_workspace_resource_group_name
+  default     = true
+  description = "Collect AKS1 container logs privately once the Israel spoke is attached."
 }
 
 resource "azurerm_log_analytics_workspace" "ampls" {
-  count                          = var.enable_ampls_lab && var.enable_regional_ampls_workspace ? 1 : 0
   name                           = "log-aks-migration-lab-ampls-il"
-  resource_group_name            = data.azurerm_resource_group.israel_central.name
+  resource_group_name            = data.azurerm_resource_group.spoke["monitor"].name
   location                       = local.location
   sku                            = "PerGB2018"
   retention_in_days              = 30
@@ -35,48 +16,67 @@ resource "azurerm_log_analytics_workspace" "ampls" {
   tags                           = local.tags
 }
 
-locals {
-  ampls_workspace = one(concat(
-    [for workspace in data.azurerm_log_analytics_workspace.ampls : { id = workspace.id, location = workspace.location }],
-    [for workspace in azurerm_log_analytics_workspace.ampls : { id = workspace.id, location = workspace.location }],
-  ))
-}
-
-module "ampls" {
-  count  = var.enable_ampls_lab ? 1 : 0
-  source = "../modules/ampls"
-
+module "monitor_spoke" {
+  source = "../modules/monitor-spoke"
   regional = {
     name                = local.name
     location            = local.location
-    resource_group_name = data.azurerm_resource_group.israel_central.name
-    endpoint_subnet_id  = azurerm_subnet.private_endpoints.id
+    resource_group_name = data.azurerm_resource_group.spoke["monitor"].name
+    address_prefix      = local.monitor_address_prefix
+    tags                = local.tags
+  }
+  hub             = azurerm_virtual_network.hub
+  firewall_ip     = azurerm_firewall.hub.ip_configuration[0].private_ip_address
+  client_prefixes = var.inspect_aks1_private_traffic ? ["10.42.129.0/24"] : []
+}
+
+module "ampls" {
+  source = "../modules/ampls"
+
+  regional = {
+    dns_resource_group_name = data.azurerm_resource_group.spoke["dns"].name
+    name                    = local.name
+    location                = local.location
+    resource_group_name     = data.azurerm_resource_group.spoke["monitor"].name
+    endpoint_subnet_id      = module.monitor_spoke.endpoint_subnet_id
     dns_vnet_ids = {
-      hub  = azurerm_virtual_network.hub.id
-      dns  = azurerm_virtual_network.dns.id
-      aks1 = azurerm_virtual_network.aks1.id
+      hub     = azurerm_virtual_network.hub.id
+      dns     = azurerm_virtual_network.dns.id
+      aks1    = azurerm_virtual_network.aks1.id
+      monitor = module.monitor_spoke.vnet_id
     }
     tags = local.tags
   }
-  workspace = local.ampls_workspace
+  workspace = azurerm_log_analytics_workspace.ampls
 }
 
 resource "azurerm_monitor_data_collection_rule_association" "ampls_configuration" {
-  count                       = var.enable_ampls_lab ? 1 : 0
+  count                       = var.deploy_aks1 && var.enable_ampls_lab && var.inspect_aks1_private_traffic ? 1 : 0
   target_resource_id          = azurerm_kubernetes_cluster.aks["aks1"].id
-  data_collection_endpoint_id = module.ampls[0].configuration_dce_id
+  data_collection_endpoint_id = module.ampls.configuration_dce_id
 }
 
 resource "azurerm_monitor_data_collection_rule_association" "ampls_container_logs" {
-  count                   = var.enable_ampls_lab ? 1 : 0
+  count                   = var.deploy_aks1 && var.enable_ampls_lab && var.inspect_aks1_private_traffic ? 1 : 0
   name                    = "ampls-container-logs"
   target_resource_id      = azurerm_kubernetes_cluster.aks["aks1"].id
-  data_collection_rule_id = module.ampls[0].container_dcr_id
+  data_collection_rule_id = module.ampls.container_dcr_id
+}
+
+resource "azurerm_monitor_diagnostic_setting" "aks" {
+  for_each                   = azurerm_kubernetes_cluster.aks
+  name                       = "diag-${local.name}-${each.key}"
+  target_resource_id         = azurerm_kubernetes_cluster.aks[each.key].id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.ampls.id
+
+  enabled_log {
+    category = "kube-apiserver"
+  }
 }
 
 output "ampls_lab" {
-  value = var.enable_ampls_lab ? {
-    private_endpoint_id = module.ampls[0].private_endpoint_id
-    workspace_id        = local.ampls_workspace.id
-  } : null
+  value = {
+    private_endpoint_id = module.ampls.private_endpoint_id
+    workspace_id        = azurerm_log_analytics_workspace.ampls.id
+  }
 }

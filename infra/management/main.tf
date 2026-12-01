@@ -40,6 +40,16 @@ resource "azurerm_resource_group" "management" {
   tags     = local.tags
 }
 
+resource "azurerm_resource_group" "west_dns" {
+  name     = "rg-aks-migration-lab-we-dns"
+  location = "westeurope"
+  tags     = { workload = "multi-region-aks" }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 resource "azurerm_virtual_network" "management" {
   name                = "vnet-${local.name}"
   resource_group_name = azurerm_resource_group.management.name
@@ -251,8 +261,12 @@ resource "azurerm_storage_container" "state" {
 
 resource "azurerm_private_dns_zone" "blob" {
   name                = "privatelink.blob.core.windows.net"
-  resource_group_name = azurerm_resource_group.management.name
+  resource_group_name = azurerm_resource_group.west_dns.name
   tags                = local.tags
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "azurerm_private_dns_zone_virtual_network_link" "management" {

@@ -31,11 +31,20 @@ data "azurerm_user_assigned_identity" "runner" {
 
 locals {
   baseline_groups = {
-    we        = "westeurope"
-    se        = "swedencentral"
-    emulators = "swedencentral"
+    we         = "westeurope"
+    we-aks1    = "westeurope"
+    we-aks2    = "westeurope"
+    we-monitor = "westeurope"
+    se         = "swedencentral"
+    emulators  = "swedencentral"
   }
-  groups = merge(local.baseline_groups, var.enable_israel_access ? { il = "israelcentral" } : {})
+  israel_groups = {
+    il         = "israelcentral"
+    il-aks1    = "israelcentral"
+    il-dns     = "israelcentral"
+    il-monitor = "israelcentral"
+  }
+  groups = merge(local.baseline_groups, var.enable_israel_access ? local.israel_groups : {})
 }
 
 resource "azurerm_resource_group" "baseline" {
@@ -43,6 +52,22 @@ resource "azurerm_resource_group" "baseline" {
   name     = "rg-aks-migration-lab-${each.key}"
   location = each.value
   tags     = { workload = "multi-region-aks" }
+}
+
+data "azurerm_resource_group" "west_dns" {
+  name = "rg-aks-migration-lab-we-dns"
+}
+
+resource "azurerm_role_assignment" "west_dns_provision" {
+  scope                = data.azurerm_resource_group.west_dns.id
+  role_definition_name = "Contributor"
+  principal_id         = data.azurerm_user_assigned_identity.runner.principal_id
+  principal_type       = "ServicePrincipal"
+}
+
+moved {
+  from = azurerm_role_assignment.provision["we-dns"]
+  to   = azurerm_role_assignment.west_dns_provision
 }
 
 resource "azurerm_role_assignment" "provision" {
@@ -121,14 +146,38 @@ resource "azurerm_role_assignment" "management_peering" {
   principal_type       = "ServicePrincipal"
 }
 
+resource "azurerm_role_assignment" "spoke_aks_network_delegation" {
+  for_each             = toset(concat(["we-aks1", "we-aks2"], var.enable_israel_access ? ["il-aks1"] : []))
+  scope                = azurerm_resource_group.baseline[each.value].id
+  role_definition_name = azurerm_role_assignment.aks_network_delegation.role_definition_name
+  principal_id         = data.azurerm_user_assigned_identity.runner.principal_id
+  principal_type       = "ServicePrincipal"
+  condition_version    = azurerm_role_assignment.aks_network_delegation.condition_version
+  condition            = azurerm_role_assignment.aks_network_delegation.condition
+}
+
+resource "azurerm_role_assignment" "spoke_aks_dns_delegation" {
+  for_each             = toset(var.enable_israel_access ? ["we", "il"] : ["we"])
+  scope                = each.key == "we" ? data.azurerm_resource_group.west_dns.id : azurerm_resource_group.baseline["il-dns"].id
+  role_definition_name = azurerm_role_assignment.aks_network_delegation.role_definition_name
+  principal_id         = data.azurerm_user_assigned_identity.runner.principal_id
+  principal_type       = "ServicePrincipal"
+  condition_version    = "2.0"
+  condition            = replace(azurerm_role_assignment.aks_network_delegation.condition, "4d97b98b-1d4f-4787-a291-c67834d212e7", "b12aa53e-6015-4669-85d0-8515ebb3ae7f")
+}
+
 resource "azurerm_private_dns_zone" "vault" {
   name                = "privatelink.vaultcore.azure.net"
-  resource_group_name = "rg-aks-migration-lab-mgmt"
+  resource_group_name = data.azurerm_resource_group.west_dns.name
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 data "azurerm_private_dns_zone" "blob" {
   name                = "privatelink.blob.core.windows.net"
-  resource_group_name = "rg-aks-migration-lab-mgmt"
+  resource_group_name = data.azurerm_resource_group.west_dns.name
 }
 
 resource "azurerm_private_dns_zone_virtual_network_link" "management_vault" {

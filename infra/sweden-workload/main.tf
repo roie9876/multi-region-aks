@@ -148,9 +148,10 @@ variable "foundry_model_deployments" {
 }
 
 locals {
-  name        = "aks-migration-lab-se"
-  location    = "swedencentral"
-  name_suffix = substr(sha256("${var.subscription_id}-${var.resource_group_name}"), 0, 10)
+  shared_dns_resource_group = "rg-aks-migration-lab-we-dns"
+  name                      = "aks-migration-lab-se"
+  location                  = "swedencentral"
+  name_suffix               = substr(sha256("${var.subscription_id}-${var.resource_group_name}"), 0, 10)
   tags = {
     workload  = "multi-region-aks"
     region    = "swedencentral"
@@ -167,12 +168,12 @@ data "azurerm_resource_group" "workload" {
 
 data "azurerm_private_dns_zone" "blob" {
   name                = "privatelink.blob.core.windows.net"
-  resource_group_name = var.management_resource_group_name
+  resource_group_name = local.shared_dns_resource_group
 }
 
 data "azurerm_private_dns_zone" "vault" {
   name                = "privatelink.vaultcore.azure.net"
-  resource_group_name = var.management_resource_group_name
+  resource_group_name = local.shared_dns_resource_group
 }
 
 resource "azurerm_virtual_network" "workload" {
@@ -203,11 +204,21 @@ resource "azurerm_subnet" "endpoints" {
 variable "west_firewall_private_ip" {
   type        = string
   default     = null
-  description = "West Europe firewall next hop for inspected Sweden probe traffic to AKS 1, the branch clients, and the Israel probe."
+  description = "Override the West Europe firewall next hop for Sweden workload egress and inspected return traffic."
+}
+
+data "azurerm_firewall" "west" {
+  count               = var.west_firewall_private_ip == null ? 1 : 0
+  name                = "afw-aks-migration-lab-we"
+  resource_group_name = "rg-aks-migration-lab-we"
+}
+
+locals {
+  west_firewall_private_ip = var.west_firewall_private_ip != null ? var.west_firewall_private_ip : data.azurerm_firewall.west[0].ip_configuration[0].private_ip_address
 }
 
 resource "azurerm_route_table" "aks1_probe_return" {
-  count                         = var.west_firewall_private_ip == null ? 0 : 1
+  count                         = 1
   name                          = "rt-${local.name}-aks1-probe-return"
   resource_group_name           = data.azurerm_resource_group.workload.name
   location                      = local.location
@@ -217,26 +228,27 @@ resource "azurerm_route_table" "aks1_probe_return" {
     name                   = "aks1"
     address_prefix         = "10.42.129.0/24"
     next_hop_type          = "VirtualAppliance"
-    next_hop_in_ip_address = var.west_firewall_private_ip
+    next_hop_in_ip_address = local.west_firewall_private_ip
   }
 
   dynamic "route" {
     for_each = {
-      onprem = "10.60.0.0/24"
-      gcp    = "10.70.0.0/24"
-      israel = "10.42.17.10/32"
+      internet = "0.0.0.0/0"
+      onprem   = "10.60.0.0/24"
+      gcp      = "10.70.0.0/24"
+      israel   = "10.42.17.10/32"
     }
     content {
       name                   = route.key
       address_prefix         = route.value
       next_hop_type          = "VirtualAppliance"
-      next_hop_in_ip_address = var.west_firewall_private_ip
+      next_hop_in_ip_address = local.west_firewall_private_ip
     }
   }
 }
 
 resource "azurerm_subnet_route_table_association" "aks1_probe_return" {
-  count          = var.west_firewall_private_ip == null ? 0 : 1
+  count          = 1
   subnet_id      = azurerm_subnet.workloads.id
   route_table_id = azurerm_route_table.aks1_probe_return[0].id
 }
@@ -478,7 +490,7 @@ locals {
 resource "azurerm_private_dns_zone" "foundry" {
   for_each            = local.foundry_zones
   name                = each.key
-  resource_group_name = data.azurerm_resource_group.workload.name
+  resource_group_name = local.shared_dns_resource_group
 }
 
 resource "azurerm_private_dns_zone_virtual_network_link" "foundry" {

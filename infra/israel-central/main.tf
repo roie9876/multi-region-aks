@@ -25,6 +25,11 @@ data "azurerm_resource_group" "israel_central" {
   name = var.resource_group_name
 }
 
+data "azurerm_resource_group" "spoke" {
+  for_each = toset(["aks1", "dns", "monitor"])
+  name     = "${var.resource_group_name}-${each.key}"
+}
+
 data "azurerm_virtual_network" "management" {
   name                = var.management_vnet_name
   resource_group_name = var.management_resource_group_name
@@ -32,12 +37,12 @@ data "azurerm_virtual_network" "management" {
 
 data "azurerm_private_dns_zone" "blob" {
   name                = var.blob_private_dns_zone_name
-  resource_group_name = var.management_resource_group_name
+  resource_group_name = "rg-aks-migration-lab-we-dns"
 }
 
 data "azurerm_private_dns_zone" "vault" {
   name                = var.vault_private_dns_zone_name
-  resource_group_name = var.management_resource_group_name
+  resource_group_name = "rg-aks-migration-lab-we-dns"
 }
 
 data "azurerm_log_analytics_workspace" "lab" {
@@ -50,9 +55,10 @@ locals {
   location = var.location
   tags     = { workload = "multi-region-aks", region = "israelcentral", lifecycle = "staging" }
 
-  hub_address_space  = ["10.42.16.0/23", "10.42.19.0/24"]
-  dns_address_space  = ["10.42.18.0/24"]
-  aks1_address_space = ["10.42.128.0/17"]
+  hub_address_space      = ["10.42.16.0/23", "10.42.19.0/24"]
+  dns_address_space      = ["10.42.18.0/24"]
+  monitor_address_prefix = "10.42.20.0/27"
+  aks1_address_space     = ["10.42.128.0/17"]
 
   dns_inbound_ip   = "10.42.18.4"
   windows_vm_ip    = "10.42.17.4"
@@ -118,7 +124,7 @@ resource "azurerm_subnet" "private_endpoints" {
 
 resource "azurerm_virtual_network" "dns" {
   name                = "vnet-${local.name}-dns"
-  resource_group_name = data.azurerm_resource_group.israel_central.name
+  resource_group_name = data.azurerm_resource_group.spoke["dns"].name
   location            = local.location
   address_space       = local.dns_address_space
   tags                = local.tags
@@ -126,7 +132,7 @@ resource "azurerm_virtual_network" "dns" {
 
 resource "azurerm_subnet" "dns_inbound" {
   name                 = "inbound"
-  resource_group_name  = data.azurerm_resource_group.israel_central.name
+  resource_group_name  = azurerm_virtual_network.dns.resource_group_name
   virtual_network_name = azurerm_virtual_network.dns.name
   address_prefixes     = ["10.42.18.0/28"]
 
@@ -141,7 +147,7 @@ resource "azurerm_subnet" "dns_inbound" {
 
 resource "azurerm_subnet" "dns_outbound" {
   name                 = "outbound"
-  resource_group_name  = data.azurerm_resource_group.israel_central.name
+  resource_group_name  = azurerm_virtual_network.dns.resource_group_name
   virtual_network_name = azurerm_virtual_network.dns.name
   address_prefixes     = ["10.42.18.16/28"]
 
@@ -159,7 +165,7 @@ resource "azurerm_subnet" "dns_outbound" {
 # Europe still originates 10.42.128.0/17. Cutover peering is owned by aks1-cutover.
 resource "azurerm_virtual_network" "aks1" {
   name                = "vnet-${local.name}-aks1"
-  resource_group_name = data.azurerm_resource_group.israel_central.name
+  resource_group_name = data.azurerm_resource_group.spoke["aks1"].name
   location            = local.location
   address_space       = local.aks1_address_space
   tags                = local.tags
@@ -167,7 +173,7 @@ resource "azurerm_virtual_network" "aks1" {
 
 resource "azurerm_subnet" "aks1_nodes" {
   name                 = "aks-system"
-  resource_group_name  = data.azurerm_resource_group.israel_central.name
+  resource_group_name  = azurerm_virtual_network.aks1.resource_group_name
   virtual_network_name = azurerm_virtual_network.aks1.name
   address_prefixes     = ["10.42.129.0/24"]
 }
@@ -223,7 +229,7 @@ resource "azurerm_virtual_network_peering" "hub_to_dns" {
 
 resource "azurerm_virtual_network_peering" "dns_to_hub" {
   name                         = "peer-dns-to-hub"
-  resource_group_name          = data.azurerm_resource_group.israel_central.name
+  resource_group_name          = azurerm_virtual_network.dns.resource_group_name
   virtual_network_name         = azurerm_virtual_network.dns.name
   remote_virtual_network_id    = azurerm_virtual_network.hub.id
   allow_virtual_network_access = true
@@ -294,6 +300,14 @@ resource "azurerm_firewall_policy_rule_collection_group" "lab" {
     action   = "Allow"
 
     rule {
+      name                  = "allow-aks-to-private-monitor"
+      protocols             = ["TCP"]
+      source_addresses      = ["10.42.129.0/24"]
+      destination_addresses = [local.monitor_address_prefix]
+      destination_ports     = ["443"]
+    }
+
+    rule {
       name                  = "allow-emulator-to-aks-https"
       protocols             = ["TCP"]
       source_addresses      = ["10.60.0.0/24", "10.70.0.0/24", "10.42.0.0/15", "10.44.0.0/16"]
@@ -332,6 +346,17 @@ resource "azurerm_firewall_policy_rule_collection_group" "lab" {
       destination_addresses = local.lab_client_cidrs
       destination_ports     = ["*"]
     }
+
+    dynamic "rule" {
+      for_each = var.allow_all_lab_firewall_traffic ? [true] : []
+      content {
+        name                  = "allow-all"
+        protocols             = ["Any"]
+        source_addresses      = ["*"]
+        destination_addresses = ["*"]
+        destination_ports     = ["*"]
+      }
+    }
   }
 }
 
@@ -356,7 +381,7 @@ resource "azurerm_firewall" "hub" {
 resource "azurerm_monitor_diagnostic_setting" "firewall" {
   name                           = "diag-${local.name}-afw"
   target_resource_id             = azurerm_firewall.hub.id
-  log_analytics_workspace_id     = data.azurerm_log_analytics_workspace.lab.id
+  log_analytics_workspace_id     = azurerm_log_analytics_workspace.ampls.id
   log_analytics_destination_type = "Dedicated"
 
   enabled_log {
@@ -370,10 +395,12 @@ resource "azurerm_monitor_diagnostic_setting" "firewall" {
 
 resource "azurerm_private_dns_resolver" "main" {
   name                = "dnspr-${local.name}"
-  resource_group_name = data.azurerm_resource_group.israel_central.name
+  resource_group_name = azurerm_virtual_network.dns.resource_group_name
   location            = local.location
   virtual_network_id  = azurerm_virtual_network.dns.id
   tags                = local.tags
+
+  depends_on = [azurerm_virtual_network_peering.dns_to_hub, azurerm_subnet.dns_inbound, azurerm_subnet.dns_outbound]
 }
 
 resource "azurerm_private_dns_resolver_inbound_endpoint" "main" {
@@ -399,7 +426,7 @@ resource "azurerm_private_dns_resolver_outbound_endpoint" "main" {
 
 resource "azurerm_private_dns_resolver_dns_forwarding_ruleset" "main" {
   name                                       = "ruleset-${local.name}"
-  resource_group_name                        = data.azurerm_resource_group.israel_central.name
+  resource_group_name                        = azurerm_virtual_network.dns.resource_group_name
   location                                   = local.location
   private_dns_resolver_outbound_endpoint_ids = [azurerm_private_dns_resolver_outbound_endpoint.main.id]
   tags                                       = local.tags
@@ -539,7 +566,7 @@ resource "azurerm_private_endpoint" "vault" {
 resource "azurerm_user_assigned_identity" "aks" {
   for_each            = local.aks_clusters
   name                = "id-${local.name}-${each.key}"
-  resource_group_name = data.azurerm_resource_group.israel_central.name
+  resource_group_name = data.azurerm_resource_group.spoke[each.key].name
   location            = local.location
   tags                = local.tags
 }
@@ -552,25 +579,40 @@ resource "azurerm_role_assignment" "aks_network" {
   principal_type       = "ServicePrincipal"
 }
 
+resource "azurerm_private_dns_zone" "aks_api" {
+  name                = "privatelink.${local.location}.azmk8s.io"
+  resource_group_name = azurerm_virtual_network.dns.resource_group_name
+  tags                = local.tags
+}
+
+resource "azurerm_role_assignment" "aks_dns" {
+  for_each             = local.aks_clusters
+  scope                = azurerm_private_dns_zone.aks_api.id
+  role_definition_name = "Private DNS Zone Contributor"
+  principal_id         = azurerm_user_assigned_identity.aks[each.key].principal_id
+  principal_type       = "ServicePrincipal"
+}
+
 resource "azurerm_kubernetes_cluster" "aks" {
-  for_each                          = local.aks_clusters
-  name                              = "aks-${local.name}-${each.key}"
-  resource_group_name               = data.azurerm_resource_group.israel_central.name
-  location                          = local.location
-  dns_prefix                        = "aks-${local.name}-${each.key}"
-  node_resource_group               = "rg-${local.name}-${each.key}-nodes"
-  private_cluster_enabled           = true
-  private_dns_zone_id               = "System"
-  role_based_access_control_enabled = true
-  oidc_issuer_enabled               = true
-  workload_identity_enabled         = true
-  sku_tier                          = "Standard"
-  tags                              = local.tags
+  for_each                            = var.deploy_aks1 ? local.aks_clusters : {}
+  name                                = "aks-${local.name}-${each.key}"
+  resource_group_name                 = data.azurerm_resource_group.spoke[each.key].name
+  location                            = local.location
+  dns_prefix                          = "aks-${local.name}-${each.key}"
+  node_resource_group                 = "rg-${local.name}-${each.key}-nodes"
+  private_cluster_enabled             = true
+  private_dns_zone_id                 = azurerm_private_dns_zone.aks_api.id
+  private_cluster_public_fqdn_enabled = false
+  role_based_access_control_enabled   = true
+  oidc_issuer_enabled                 = true
+  workload_identity_enabled           = true
+  sku_tier                            = "Standard"
+  tags                                = local.tags
 
   dynamic "oms_agent" {
-    for_each = var.enable_ampls_lab && each.key == "aks1" ? [1] : []
+    for_each = var.enable_ampls_lab && var.inspect_aks1_private_traffic ? [1] : []
     content {
-      log_analytics_workspace_id      = local.ampls_workspace.id
+      log_analytics_workspace_id      = azurerm_log_analytics_workspace.ampls.id
       msi_auth_for_monitoring_enabled = true
     }
   }
@@ -580,8 +622,18 @@ resource "azurerm_kubernetes_cluster" "aks" {
     ignore_changes = [microsoft_defender]
 
     precondition {
-      condition     = !var.aks1_firewall_internet_egress || var.inspect_aks1_private_traffic
-      error_message = "Enable inspect_aks1_private_traffic to install the firewall default route before enabling AKS user-defined routing."
+      condition     = var.aks1_firewall_internet_egress && var.inspect_aks1_private_traffic
+      error_message = "Enable Israel AKS1 private inspection and firewall internet egress before deploying AKS1."
+    }
+
+    precondition {
+      condition = (
+        lower(data.azurerm_virtual_network_peering.aks1_to_hub[0].remote_virtual_network_id) == lower(azurerm_virtual_network.hub.id) &&
+        lower(data.azurerm_virtual_network_peering.hub_to_aks1[0].remote_virtual_network_id) == lower(azurerm_virtual_network.aks1.id) &&
+        data.azurerm_virtual_network_peering.aks1_to_hub[0].use_remote_gateways &&
+        data.azurerm_virtual_network_peering.hub_to_aks1[0].allow_gateway_transit
+      )
+      error_message = "Attach Israel AKS1 to its hub with gateway transit using the cutover stack before creating the cluster."
     }
   }
 
@@ -629,20 +681,14 @@ resource "azurerm_kubernetes_cluster" "aks" {
     network_policy      = "cilium"
     network_data_plane  = "cilium"
     load_balancer_sku   = "standard"
-    outbound_type       = var.aks1_firewall_internet_egress ? "userDefinedRouting" : "loadBalancer"
+    outbound_type       = "userDefinedRouting"
     pod_cidr            = each.value.pod_cidr
     service_cidr        = each.value.service_cidr
     dns_service_ip      = each.value.dns_ip
 
-    dynamic "load_balancer_profile" {
-      for_each = var.aks1_firewall_internet_egress ? [] : [1]
-      content {
-        managed_outbound_ip_count = 1
-      }
-    }
   }
 
-  depends_on = [azurerm_role_assignment.aks_network, module.ampls]
+  depends_on = [azurerm_role_assignment.aks_network, azurerm_role_assignment.aks_dns, azurerm_subnet_route_table_association.aks1_inspection, module.ampls]
 }
 
 resource "azurerm_network_security_group" "workloads" {

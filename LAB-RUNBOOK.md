@@ -24,13 +24,21 @@ Run the deployment roots in dependency order:
 
 On the runner, set `ARM_SUBSCRIPTION_ID`, `ARM_CLIENT_ID` and `LAB_STATE_ACCOUNT` from the management bootstrap. Use [`infra/run-layer.sh`](./infra/run-layer.sh) with `<root> plan`, review the saved plan, then use `<root> apply`. Give each root a unique private Blob state key. Keep any Windows passwords and VPN shared keys in protected inputs, not in Git or shell history. Do not give the runner subscription-wide Contributor or Owner rights.
 
+The management bootstrap owns `rg-aks-migration-lab-we-dns` and creates the shared Blob zone there. The access root uses that group and creates the shared Key Vault zone there. The regional roots place Monitor zones in their local DNS resource groups. On an existing lab, first reconcile ownership of the West Europe DNS group and validate an Azure resource move for the shared zones. Reconcile Terraform state, zone-group references, VNet links, and role scopes after the move. Do not apply a plan that deletes the shared Blob zone: the runner's state endpoint relies on it. Verify state-account resolution and authenticated Blob access from the runner before any regional apply.
+
 The [management Terraform root](./infra/management/main.tf) is the first implementation layer. Its initial apply uses admin credentials and local bootstrap state because the private Blob backend does not exist yet. Preserve that state securely; do not commit it or rerun bootstrap with an empty state. Future lab roots should run from the private runner with managed identity and a separate Blob state key per root. Grant the runner provisioning rights only on the relevant lab resource groups when those layers are prepared.
 
 On a clean rebuild after teardown, the original West Europe and Sweden Key Vault names may still be reserved by soft delete. Set `key_vault_name` to a new globally unique name in each affected root's private Terraform inputs rather than restoring the deleted vaults. Keep that input on subsequent plans so Terraform retains the new vault.
 
 On a clean pre-migration deployment, set `enable_israel_access=false` in the access root to omit the Israel resource group and role assignments. Enable it when staging Israel Central. Do not turn it off on a deployment with resources in the Israel group.
 
-With West Europe steering VPN traffic for the Sweden web probe through its firewall, set `west_firewall_private_ip` in the Sweden workload root. Its route table sends responses to the branch client networks through the same firewall rather than directly back to the VPN gateway.
+The Sweden workload root uses the West Europe firewall for its default route and inspected replies to branch clients. Deploy the West Europe firewall first and peer the Sweden spoke to the West Europe hub. Override `west_firewall_private_ip` only if the lab uses a different firewall.
+
+The West Europe and Israel Central Windows workload subnets route internet-bound traffic through their regional firewalls. The firewall allows Azure Portal and Entra sign-in HTTPS only from the Windows test VM IPs. The isolated Israel AKS 1 spoke has no internet egress before cutover. Bastion and the dedicated DNS Resolver and Monitor service subnets are not general workload subnets; their service-specific routes are unchanged.
+
+The West Europe Windows VM also has an HTTP allow rule for the Microsoft and DigiCert certificate-chain hosts used by the private Log Analytics API. Keep Windows certificate revocation checks enabled and verify HTTPS to `api.loganalytics.io` resolves to and connects to the private endpoint.
+
+For temporary Israel Central lab troubleshooting, `allow_all_lab_firewall_traffic = true` adds an unrestricted network rule, which takes precedence over application rules. Remove the local override and reapply when testing is finished. Do not use this flag for firewall enforcement tests or production.
 
 With browser-probe inspection enabled in both Azure hubs, the probe subnets route traffic to the remote probes through their regional firewalls. The Sweden probe also returns traffic to the Israel probe through the West Europe firewall. Verify HTTP in both directions between the West Europe and Israel probes, plus Israel-to-Sweden HTTP; an established BGP session alone does not verify these paths.
 
@@ -46,8 +54,11 @@ In Azure Portal, open the Windows VM and choose **Connect > Bastion**. Use usern
 |---|---|---|
 | `vm-aks-migration-lab-onprem-client` | `vnet-aks-migration-lab-onprem-bastion` | `emulators/windows-password.local` (append one `!`) |
 | `vm-aks-migration-lab-gcp-client` | `vnet-aks-migration-lab-gcp-bastion` | `emulators/windows-password.local` (append one `!`) |
-| `vm-aks-migration-lab-we-win` | `bas-aks-migration-lab-mgmt` | `west-europe/windows-password.local` |
+| `vm-aks-migration-lab-we-win` | `vnet-aks-migration-lab-we-aks2-bastion` (Basic) | `west-europe/windows-password.local` |
+| `vm-aks-migration-lab-il-win` | `vnet-aks-migration-lab-il-hub-bastion` (Basic) | `israel-central/windows-password.local` |
 | `vm-aks-migration-lab-se-win` | `bas-aks-migration-lab-mgmt` | `sweden-workload/windows-password.local` |
+
+The two regional hosts use a dedicated `AzureBastionSubnet` and a static Standard public IP for Bastion only. The Windows NICs remain private. For a manually created host, first wait for provisioning to finish. On the runner, set the region's `TF_VAR_bastion_public_ip_name` to its existing public IP resource name, then import the subnet, IP, and host into that region's existing state at `azurerm_subnet.bastion`, `azurerm_public_ip.bastion`, and `azurerm_bastion_host.windows`. Review the plan before applying. Azure does not support an in-place SKU downgrade; for an existing Standard or Premium host, schedule an approved host-only replacement to Basic and confirm the plan preserves the subnet, public IP, and VMs.
 
 The emulator Bastion hosts are managed separately from the baseline Terraform roots. Do not peer the emulator VNets to management for RDP: doing so would add a direct path outside the VPN lab. Do not expose TCP/3389 publicly.
 
@@ -55,20 +66,136 @@ Bring up the on-prem-to-West Europe and West Europe-to-GCP links and the West Eu
 
 ### Verified baseline
 
+- After a router VM reboot, FRR should start automatically and reestablish BGP with West Europe and Israel Central. Check `systemctl is-active frr` and `vtysh -c 'show ip bgp summary'` from an authorized router shell. The XFRM setup services must not order FRR after `network-online.target`: FRR starts before `network.target`, so that dependency can make systemd skip FRR at boot. The on-premises router reboot test confirmed both peers returned and the Israel Blob hostname resolved privately.
+
 - Both emulator BGP sessions were connected. West Europe advertised `10.42.128.0/17` and Sweden's `10.44.1.0/24` to both peers.
 - Both Windows emulator clients resolved the Sweden Blob endpoint privately and reached the West Europe and Sweden browser probes, plus both internal AKS smoke services. The smoke services use HTTP; TLS is a separate check.
+- Both Windows emulator clients reached the other site's private web probe over TCP/80 and ICMP via the West Europe VPN gateway. The router NSGs explicitly allow forwarded traffic from the peer client subnet to the local client subnet. Without that outbound rule, Azure's default NSG rules can drop traffic after the router decrypts it, even when BGP shows the correct routes.
 - West Europe's Windows VM resolved `web.onprem.lab.internal` and `web.gcp.lab.internal` through Azure DNS. The emulator routers use source NAT only for DNS from the West Europe resolver's outbound subnet to their local DNS VMs; client traffic keeps its original source address.
 - With `inspect_browser_probe=true`, the West Europe firewall logged an Allow for the on-premises HTTP probe. With `deny_onprem_browser_probe=true`, a fresh connection timed out and the firewall logged a Deny. The temporary deny rule was removed, and HTTP access was verified again. Keep `inspect_browser_probe=true` on subsequent plans to preserve those inspection routes.
 - The Sweden Foundry account, project, private endpoint, and model deployments were provisioned. Private DNS and TCP/443 from the on-premises emulator passed; a Content Understanding inference request was not tested.
 
 ## 3. Add Israel Central and stage the cutover
 
-1. Deploy the Israel hub, firewall, regional resolver, and replacement AKS spoke and private app endpoint. Keep that spoke isolated while it duplicates the existing `/17`. Bring up the inter-region VPN with BGP and verify exchange of the non-overlapping prefixes; the replacement spoke must not be advertised yet.
+The [Israel Central Terraform layer](./infra/israel-central) is deployed. The [Israel links layer](./infra/israel-links) manages the two Israel site VPNs and both ends of the direct West Europe–Israel BGP VPN (`israel-links.tfstate`). Both West Europe site VPNs remain in place. After the second rehearsal, the replacement AKS smoke app and spoke are active in Israel Central (`10.42.128.0/17`).
+
+To replan the links, use `infra/run-layer.sh israel-links plan` on the runner with `TF_VAR_israel_bgp_ip` set to the deployed gateway's BGP address. Load `TF_VAR_onprem_israel_psk`, `TF_VAR_gcp_israel_psk`, and `TF_VAR_inter_hub_psk` from the matching runner-only `.local` files under `infra/israel-links/`. Omitting the inter-hub PSK would plan to delete those connections; do not apply such a plan. The emulator routers have no route maps on their Israel peers and can re-advertise West Europe routes to Israel. Their West Europe policies are unchanged. If the baseline router Run Command is rerun, reapply the affected Israel router configuration and verify both sessions.
+
+With both GCP VPNs up, on-premises received `10.70.0.0/24` from each hub with equal AS-path length. FRR selected Israel Central because its next-hop metric was lower. GCP selected West Europe for `10.60.0.0/24` because its AS path was shorter. HTTP passed in both directions despite the different paths. Recheck both directions before testing stateful inspection.
+
+To check pod egress before adding Israel, apply [the curl pod](./infra/west-europe/curl-test-pod.yaml) in the `default` namespace of each West Europe cluster using `kubectl apply` (or AKS Run command with the manifest attached). Once both pods are ready, run `bash infra/west-europe/test-curl.sh` from the repo on a machine with Azure CLI and `jq`. The script reports all four site probes and both private AKS frontends from each pod, and exits nonzero if any check fails. A successful Windows-client probe does not establish pod reachability.
+
+Initial pod results: AKS 1 reached its own private frontend; AKS 2 reached its own frontend and the West Europe web probe. Both pods timed out to Sweden Central, on-premises, GCP, and the other cluster's frontend. AKS 1 also timed out to the West Europe web probe. Do not use these baseline results as evidence of successful cross-site pod egress.
+
+1. Deploy the Israel hub, firewall, regional resolver, AMPLS, and **empty** replacement AKS spoke. Leave `deploy_aks1=false` and the spoke detached while it duplicates the existing `/17`. Bring up the inter-region VPN with BGP and verify exchange of the non-overlapping prefixes; the replacement spoke must not be advertised yet.
 2. Bring up the new on-prem and GCP links to Israel using BGP. Keep the existing West Europe paths available for rollback. During coexistence, deliberately control which paths are preferred using route policy where supported, or isolate testing to lab prefixes. Check for asymmetric routing or unexpected equal-cost paths rather than assuming the newest tunnel wins.
 3. Link the private DNS zones to both resolver VNets and configure per-region forwarding. Validate the Israel inbound endpoint directly and through each client's normal DNS path before switching conditional forwarders.
 4. Run cutover tests with all four external links up. If retirement is planned, simulate withdrawing the West Europe links in the lab without deleting their configuration and verify the remaining paths. Do not retire the actual links before migration is complete and those paths have passed validation.
 
+### Target design: firewall-routed workloads and hybrid DNS
+
+The private HTTP and DNS paths below have been implemented for the lab probes. The active Israel AKS 1 cluster uses user-defined routing for internet egress through Azure Firewall. West Europe AKS outbound mode was not changed. All four site-to-site VPNs remain configured.
+
+| Flow | Intended path and routing controls |
+|---|---|
+| East-west: AKS to another spoke | Azure CNI Overlay translates pod traffic to the node's private IP. Use destination-prefix UDRs on the initiating and returning workload subnets so both directions traverse Azure Firewall. Do not rely on hub peering alone for spoke transit. |
+| North-south: AKS to/from on-premises or GCP | Use branch-prefix UDRs on the AKS node subnet and an active AKS spoke-prefix UDR on the regional `GatewaySubnet`, both pointing at the regional firewall. Keep gateway route propagation enabled on `GatewaySubnet`; verify the firewall has routes onward to the VPN gateway and back to the spoke. Keep the two directions on the same stateful inspection path. |
+| North-south: AKS to the internet | Use the firewall as the default next hop and AKS `userDefinedRouting` outbound mode instead of load-balancer-managed egress. Permit and test required AKS dependencies before enforcing the default route. The firewall provides public SNAT on the internet path; retain node source IPs for private lab traffic using network rules and the appropriate private SNAT settings. The private AKS ingress VIP remains separate. |
+| Cross-region: AKS to a spoke in another Azure region | Use the direct West Europe–Israel VPN with regional firewall steering and the existing West Europe–Sweden peering. Do not count a route re-advertised through an emulator as inter-region connectivity. |
+
+A default route alone does not override more-specific peering, BGP, or private endpoint routes. Verify effective routes on both ends; where Private Link inspection is required, handle private endpoint network policies and effective routes explicitly. Scope inspection to routed workload traffic, not same-cluster service traffic, platform DNS, or VPN control-plane traffic.
+
+**DNS:** Keep the pod on CoreDNS for Kubernetes service discovery. Configure CoreDNS to send the hybrid and private service zones to the active region's Private Resolver **inbound** IP (`10.42.2.4` in West Europe or `10.42.18.4` in Israel). Allow UDP and TCP 53 to that specific IP. The inbound resolver answers linked Azure private zones; for `onprem.lab.internal` and `gcp.lab.internal`, its forwarding rules use the regional **outbound** endpoint to query the emulator DNS servers. Avoid rules that forward a zone back to the same inbound endpoint.
+
+The emulator router does not need to rewrite the pod's query to the inbound IP. The legacy SNAT applies to a **different packet**: the resolver's forwarded query to the emulator DNS server. Replace that workaround with explicit, DNS-only policy and return routing: permit the resolver outbound ranges (`10.42.2.16/28`, `10.42.18.16/28`) to reach the specific emulator DNS servers on UDP/TCP 53, including forwarded traffic on the router's LAN-facing NSG path and the DNS server's guest policy. Verify that DNS replies use the intended VPN and, where inspected, cross the same firewall. Do not remove the West Europe SNAT until the untranslated path has passed tests; stage and verify Israel independently of the `/17` cutover.
+
+**Acceptance before a retry:** Verify the full DNS and HTTP paths from the active West Europe pod. While the duplicate Israel AKS spoke is isolated, verify Israel's regional resolver and both emulator names from the Israel hub test VM, then repeat from the replacement pod after attachment. Fresh private HTTP tests must show the expected node source IP and matching firewall allow logs; a scoped deny test must show there is no bypass for the tested flow. Check effective routes and packet direction on both sides; a DNS answer or HTTP 200 alone does not prove the firewall was in the path.
+
 ## 4. Test matrix
+
+### AKS 1 migration rehearsal: before and after
+
+The November rehearsals below prebuilt Israel AKS. For the next rehearsal, use the new [build-at-cutover sequence](#build-israel-aks-at-cutover).
+
+**Second rehearsal (2026-11-23):** After replacing emulator DNS SNAT with narrow TCP/UDP 53 rules and applying each cluster's regional CoreDNS forwarding, both pods resolved the on-premises and GCP web names and all three private Blob names. All five private lab pages returned HTTP 200 from West Europe before cutover and from Israel afterward. The Israel frontend `10.42.129.6` also returned HTTP 200 from the Israel pod. Firewall logs corroborated the pod's private HTTP paths: Israel Firewall logged all five destinations after cutover, and West Europe Firewall also logged the West Europe and Sweden requests. A Sweden capture confirmed a completed HTTP exchange with node source `10.42.129.5`.
+
+**Public egress follow-up:** Israel AKS 1 changed to `userDefinedRouting` after its node subnet default route and the firewall application rules were in place. The Israel pod returned HTTP 200 from `https://www.microsoft.com/`; Israel Firewall logged `Allow` on `lab-https`. The same pod still passed all five private HTTP probes, the local AKS frontend check, and all five DNS lookups after the change. To reproduce the live configuration, use `aks1_firewall_internet_egress=true` and `inspect_aks1_private_traffic=true` for the Israel root.
+
+**Withdrawal gate:** Removing the source spoke peerings alone did not withdraw `10.42.128.0/17`: a West Europe `GatewaySubnet` UDR still originated the prefix. Remove that source gateway UDR as part of withdrawal, verify the prefix is absent from both gateways, then attach the destination spoke and add its gateway UDR. Reverse that sequence for rollback. With Israel active, use `west_owns_aks1_prefix=false` in West Europe. The private-routing UDRs, NSG rules, and CoreDNS changes were applied directly; reconcile any unmanaged route tables/associations and regional input values with Terraform state before a full regional apply.
+
+**Failover drill (14:21–14:24 UTC):** Administratively shut only the on-premises BGP session to Israel (no IPsec shutdown). The on-premises router selected West Europe (`10.42.0.62`, AS path `65010 65020`); five Windows HTTP samples to the AKS VIP returned 200. The restore timer brought the session back and both branch routers again selected direct Israel (`65020`). This tests BGP path failover, not physical tunnel loss, GCP failover, or DNS resolver failover; the sampled requests do not establish zero packet loss.
+
+#### First rehearsal and rollback
+
+**Status (2026-11-23): Cutover rehearsed and rolled back.** The `/17` was absent from both gateways' advertisements at 13:21:55 UTC. By 13:24:25 UTC both branch routers selected Israel (`10.42.16.62`, AS `65020`) and both Windows clients got HTTP 200 from the unchanged VIP `10.42.129.6`. All four site BGP sessions remained connected. The hybrid DNS regression triggered rollback. Israel's withdrawal was verified at 13:27:36 UTC before reattaching West Europe. West Europe hub transit is restored and its gateway again advertises the `/17` to on-premises with AS path `65010`; the Israel spoke has no peerings.
+
+**Israel pod results (13:24 UTC):** The same pod manifest returned HTTP 200 for its own VIP and the Israel web probe. The on-premises, GCP, West Europe and Sweden HTTP timeouts were already present in the West Europe baseline. All three Blob names continued to resolve privately. The two emulator web names regressed from correct private answers to timeouts.
+
+**DNS root-cause evidence:** Both emulator names still timed out from the replacement pod after it was isolated again, while its local VIP and Israel Blob lookup passed. The Israel hub VM independently reproduced the GCP name timeout. A capture on the GCP router saw the forwarded queries enter the Israel tunnel and leave toward `10.70.0.10:53` with untranslated source addresses in `10.42.18.16/28`. Network Watcher evaluates that forwarded flow as denied on both router NSGs. The DNS-specific SNAT policy in the [router template](./infra/emulators/router-configure.sh.tftpl) matches only West Europe's resolver subnet (`10.42.2.16/28`). Israel's outbound resolver traffic therefore lacks the handling provided for West Europe. Verify both Israel-to-emulator DNS paths independently of AKS before retrying. This explains the hybrid DNS regression, not the pre-existing pod HTTP timeouts.
+
+**Measured baseline, 12:58 UTC:** West Europe AKS 1, `default/lab-curl`, pod UID `05c07b03-ce7f-437d-8e5b-50743bf95b06`, node private IP `10.42.129.5`. The pod used its normal cluster DNS at `10.240.0.10`. HTTP probes bypassed proxies and used a four-second connection timeout.
+
+| HTTP destination | Observed result |
+|---|---|
+| On-premises `10.60.0.12` | Connection timed out |
+| GCP `10.70.0.12` | Connection timed out |
+| West Europe `10.43.2.10` | Connection timed out |
+| Sweden Central `10.44.1.5` | Connection timed out |
+| Israel Central `10.42.17.10` | Connection timed out |
+| Source AKS 1 private frontend `10.42.129.6` (control) | HTTP 200 |
+
+| DNS lookup | Final IPv4 answer |
+|---|---|
+| `web.onprem.lab.internal` | `10.60.0.12` |
+| `web.gcp.lab.internal` | `10.70.0.12` |
+| West Europe Blob | `10.42.3.5` |
+| Sweden Central Blob | `10.44.1.68` |
+| Israel Central Blob | `10.42.19.4` |
+
+Both emulator routers selected the direct West Europe next hop `10.42.0.62` for the node in `10.42.128.0/17`. On-premises also saw a longer path via Israel (`65020 65070 65010`), but did not select it. This verifies return-route selection for the node prefix, **not** the actual forward and return path of the failed HTTP flows.
+
+The AKS node itself also timed out to all five pages, so the failure is not specific to the pod. The West Europe probe returned HTTP 200 locally, and Network Watcher confirmed that its inbound NSG allows TCP/80 from the AKS node IP. However, the probe NIC had no specific effective route back to `10.42.128.0/17`. AKS 1 and the West Europe probe live in different spokes; their separate hub peerings do not provide spoke-to-spoke transit by themselves. A capture on the probe observed no matching HTTP packets during the node test. Restore and verify the intended connectivity for each required destination before rerunning the rehearsal; the West Europe finding does not establish the cause of every timeout.
+
+Use the [same test pod manifest](./infra/west-europe/curl-test-pod.yaml) on West Europe AKS 1 before cutover and on the replacement Israel Central AKS 1 afterward. These are separate pod instances on separate clusters; record the cluster, pod UID, node, and UTC timestamp for each run. Keep AKS 2 and all four site-to-site VPNs unchanged during the rehearsal.
+
+1. **Preflight and baseline.** Confirm West Europe AKS and the test dependencies are running and all four branch BGP sessions are established. Verify on-premises and GCP select West Europe for `10.42.128.0/17`. Keep the empty replacement spoke isolated. Run the environment and firewall checks below and the workload checks from the West Europe pod. Do not start cutover if a required baseline check fails.
+2. **Withdraw, verify, then attach.** Detach the West Europe AKS 1 spoke using the [cutover Terraform layer](./infra/aks1-cutover). Before attaching the replacement, verify the `/17` is absent from both emulator routers and that Israel no longer learns a West Europe-sourced copy through a branch. Then attach the Israel spoke with gateway transit. Verify both emulator routers select the Israel-originated `/17`. Record the withdrawal and recovery timestamps and check the private application frontend from both sites.
+3. **Build and repeat from Israel.** Create the Israel cluster and workload as described below, then rerun the same checks from the replacement pod. If a check fails or the outage exceeds the maintenance window, detach Israel, verify withdrawal of its `/17`, and only then restore West Europe.
+
+### Build Israel AKS at cutover
+
+1. **Before the maintenance window:** Apply [Israel Central](infra/israel-central) with `deploy_aks1=false`, `inspect_aks1_private_traffic=false`, and `aks1_firewall_internet_egress=false`. Verify the West Europe clusters and the regional test environment. The Terraform plan must not create Israel AKS or attach its spoke.
+2. **During the window:** Detach West Europe AKS1 with `attached=false` in [the cutover stack](infra/aks1-cutover); keep the West Europe cluster for rollback. Remove the West Europe `GatewaySubnet` route for the `/17` (`west_owns_aks1_prefix=false`), then verify the prefix is withdrawn on both gateways and both branch routers. Do not move on based only on Terraform success.
+3. **Attach Israel:** Point the cutover stack at the Israel hub and spoke and apply `attached=true`. Verify the peerings are **Connected**, Israel owns the `/17`, and the runner can reach the Israel spoke. Do not advertise both copies of the prefix.
+4. **Create AKS:** Review and apply the Israel stack with `deploy_aks1=true`, `israel_owns_aks1_prefix=true`, `inspect_browser_probe=true`, `inspect_aks1_private_traffic=true`, and `aks1_firewall_internet_egress=true`. The stack requires matching hub/spoke peerings with gateway transit and installs the firewall route before provisioning the private, UDR-based cluster. Confirm the firewall allows required AKS dependencies. Then deploy the app and validate DNS, HTTP, and telemetry before closing the window.
+5. **Rollback:** While the Israel spoke is still attached, apply `israel_owns_aks1_prefix=false` to remove its `/17` gateway route. Keep `deploy_aks1=true` if retaining an already-created Israel cluster; turning it off plans cluster deletion. Then detach Israel using the cutover stack, confirm withdrawal, and restore West Europe peerings and route ownership. Do not reapply the Israel root with `deploy_aks1=true` while detached: the peering lookup will fail.
+
+### Pre-cutover environment and firewall checks
+
+Replan and apply [baseline-links](infra/baseline-links) to publish the five probe names in `azure.lab.internal`. The branch DNS servers already forward this suffix to Azure. From **each** of the five Windows test VMs, run [the pre-migration probe](infra/test-pre-migration.ps1) with its site code (`we`, `il`, `se`, `onprem`, or `gcp`). It checks all five names through the VM's configured DNS, then makes an HTTP request **by name**, checking the actual peer IP, HTTP 200, and the expected page heading. Keep all 25 results. Do not substitute an IP-only test or treat a failed required pair as a pass.
+
+```powershell
+.\test-pre-migration.ps1 -Site onprem
+```
+
+For firewall evidence, run the same probe **inside each regional Windows VM** (`we`, `il`) with Azure CLI signed in as an identity that can query that region's private Log Analytics workspace. Pass the workspace's **Workspace ID** (GUID, not ARM resource ID):
+
+```powershell
+.\test-pre-migration.ps1 -Site we -WorkspaceId '<west-europe-workspace-guid>'
+.\test-pre-migration.ps1 -Site il -WorkspaceId '<israel-central-workspace-guid>'
+```
+
+Each invocation sends a fresh cross-region HTTP request and queries the local workspace for an `AZFWNetworkRule` **Allow** matching the regional firewall, source, destination, and TCP/80 since the probe began. It waits for ingestion and fails if the row is absent. If the query itself fails, check the VM's DNS and HTTPS path to the regional AMPLS query endpoint and the signed-in identity's workspace permissions. A successful page alone does not prove inspection; if the intended route does not use that region's firewall or applies SNAT, verify the expected path and tuple before changing the test.
+
+| Check from each pod | Destinations and evidence |
+|---|---|
+| HTTP by IP | On-Premises `10.60.0.12`, GCP `10.70.0.12`, West Europe `10.43.2.10`, Sweden Central `10.44.1.5`, and Israel Central `10.42.17.10`. Capture HTTP status, site heading, and duration. Log any site with no designed path separately; a timeout alone does not establish its cause. |
+| DNS through the pod's normal resolver | Resolve `web.onprem.lab.internal`, `web.gcp.lab.internal`, and the three regional Blob account hostnames under `blob.core.windows.net`. Record the final A answers or the DNS error. Expect the web probe IPs above and the corresponding private Blob endpoint IPs. Compare with direct regional resolver queries where reachable; a correct DNS answer does not prove service reachability. |
+| Forward and return path | Use the node NIC's effective route for each destination and both emulator routers' BGP/forwarding tables. Correlate a fresh HTTP request with tunnel counters, a scoped packet capture, or firewall logs as appropriate. Record the observed next hop and hub in each direction. |
+
+For emulator traffic, the expected short path is through **the active AKS region's hub and its direct site VPN**, not a detour through the other hub or the other emulator. A successful `curl`, a pod route to its default gateway, or a shorter BGP AS path alone does not prove that the packets took that path. Verify the cross-region routes separately.
+
+Record one row per check: `UTC time | phase | cluster/pod UID | destination | expected path or DNS answer | observed result | pass/fail/not tested`. Keep raw logs with credentials and sensitive identifiers out of Git.
 
 | ID | Test | Expected evidence |
 |---|---|---|

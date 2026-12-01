@@ -166,7 +166,7 @@ output "dns_vnet" {
   value = {
     id             = azurerm_virtual_network.dns.id
     name           = azurerm_virtual_network.dns.name
-    resource_group = data.azurerm_resource_group.west_europe.name
+    resource_group = azurerm_virtual_network.dns.resource_group_name
   }
 }
 
@@ -174,7 +174,7 @@ output "aks1_vnet" {
   value = {
     id             = azurerm_virtual_network.aks1.id
     name           = azurerm_virtual_network.aks1.name
-    resource_group = data.azurerm_resource_group.west_europe.name
+    resource_group = azurerm_virtual_network.aks1.resource_group_name
   }
 }
 
@@ -182,6 +182,6 @@ output "aks2_vnet" {
   value = {
     id             = azurerm_virtual_network.aks2.id
     name           = azurerm_virtual_network.aks2.name
-    resource_group = data.azurerm_resource_group.west_europe.name
+    resource_group = azurerm_virtual_network.aks2.resource_group_name
   }
 }

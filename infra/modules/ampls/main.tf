@@ -8,12 +8,13 @@ terraform {
 
 variable "regional" {
   type = object({
-    name                = string
-    location            = string
-    resource_group_name = string
-    endpoint_subnet_id  = string
-    dns_vnet_ids        = map(string)
-    tags                = map(string)
+    name                    = string
+    location                = string
+    resource_group_name     = string
+    dns_resource_group_name = string
+    endpoint_subnet_id      = string
+    dns_vnet_ids            = map(string)
+    tags                    = map(string)
   })
 }
 
@@ -70,7 +71,7 @@ resource "azurerm_monitor_private_link_scoped_service" "regional" {
 resource "azurerm_private_dns_zone" "regional" {
   for_each            = local.monitor_zones
   name                = each.key
-  resource_group_name = var.regional.resource_group_name
+  resource_group_name = var.regional.dns_resource_group_name
   tags                = var.regional.tags
 }
 
