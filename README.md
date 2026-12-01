@@ -201,35 +201,13 @@ Each root exposes `terraform output -json ampls_lab` after apply. Use the privat
 
 ### Two scopes, two DNS views
 
-The diagram shows the shared-workspace phase, before the Israel workspace cutover.
+The diagram shows both phases: Israel first uses the shared West Europe workspace, then switches to its own workspace. The regional DNS and private endpoint paths stay the same.
 
 The lab follows the [separate-DNS topology in Microsoft Learn](https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/private-link-design#plan-by-network-topology). The two regions use **identical Monitor zone names but separate Azure DNS zone resources**. Each zone set is linked to that region's hub, DNS spoke, and AKS1 VNets only.
 
-```mermaid
-flowchart LR
-    subgraph WE["West Europe"]
-        WEAKS["AKS1 pod / Azure Monitor Agent"]
-        WEDNS["West Europe DNS view<br/>Regional Monitor zones"]
-        WEPE["Hub private endpoint<br/>10.42.3.0/24 subnet"]
-        WEAKS -. "DNS lookup" .-> WEDNS
-        WEDNS -. "A records map here" .-> WEPE
-        WEAKS -->|"HTTPS 443"| WEPE
-    end
+[![Dual AMPLS topology with regional DNS, private endpoints, and Log Analytics workspace cutover](architecture/08-dual-ampls.png)](architecture/08-dual-ampls.drawio)
 
-    subgraph IL["Israel Central"]
-        ILAKS["AKS1 pod / Azure Monitor Agent"]
-        ILDNS["Israel Central DNS view<br/>Regional Monitor zones"]
-        ILPE["Hub private endpoint<br/>10.42.19.0/24 subnet"]
-        ILAKS -. "DNS lookup" .-> ILDNS
-        ILDNS -. "A records map here" .-> ILPE
-        ILAKS -->|"HTTPS 443"| ILPE
-    end
-
-    WEPE --> WESCOPE["ampls-aks-migration-lab-we<br/>Global scope"]
-    ILPE --> ILSCOPE["ampls-aks-migration-lab-il<br/>Global scope"]
-    WESCOPE -->|"Scoped resource"| LAW["One private Log Analytics workspace<br/>West Europe"]
-    ILSCOPE -->|"Same scoped resource"| LAW
-```
+[Editable Draw.io source](architecture/08-dual-ampls.drawio)
 
 The DNS path is separate from the HTTPS path. With Azure-provided DNS, AKS1 can use the zones linked to its own VNet. If a client uses conditional forwarding instead, send Monitor queries to its regional resolver inbound endpoint: `10.42.2.4` in West Europe or `10.42.18.4` in Israel Central. Those are **DNS server IPs**, not the private endpoint IPs returned in answers.
 
