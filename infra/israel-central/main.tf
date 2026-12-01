@@ -567,6 +567,14 @@ resource "azurerm_kubernetes_cluster" "aks" {
   sku_tier                          = "Standard"
   tags                              = local.tags
 
+  dynamic "oms_agent" {
+    for_each = var.enable_ampls_lab && each.key == "aks1" ? [1] : []
+    content {
+      log_analytics_workspace_id      = data.azurerm_log_analytics_workspace.ampls[0].id
+      msi_auth_for_monitoring_enabled = true
+    }
+  }
+
   lifecycle {
     # Microsoft Defender is managed by subscription policy.
     ignore_changes = [microsoft_defender]
@@ -634,7 +642,7 @@ resource "azurerm_kubernetes_cluster" "aks" {
     }
   }
 
-  depends_on = [azurerm_role_assignment.aks_network]
+  depends_on = [azurerm_role_assignment.aks_network, module.ampls]
 }
 
 resource "azurerm_network_security_group" "workloads" {

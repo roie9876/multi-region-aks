@@ -181,6 +181,76 @@ Both targets use the same `privatelink.blob.core.windows.net` zone and can resol
 
 Avoid duplicate private zones for the same namespace and don't forward queries back to the same inbound endpoint. Use shared application FQDNs across clusters rather than another cluster's `*.svc.cluster.local` names. Test from an on-premises client and from a pod in each AKS region: first DNS resolution and the returned IP, then HTTPS/TLS and the return path. A correct answer does not prove that BGP, UDRs, or firewalls allow the connection.
 
+## Azure Monitor Private Link (AMPLS) coexistence and AKS migration
+
+The [West Europe](infra/west-europe/ampls.tf) and [Israel Central](infra/israel-central/ampls.tf) roots provision this drill with `enable_ampls_lab = true` (off by default). West Europe creates a dedicated private-only Log Analytics workspace; both roots configure their own scope, endpoint, DNS zones, and Azure Monitor Agent collection for **AKS1 only**. Existing firewall diagnostics, AKS2, and the shared Blob DNS zone are unchanged. Do not attach the customer workspace or change production DNS for this test.
+
+On the existing private Terraform runner, after restoring the [management and regional prerequisites](LAB-RUNBOOK.md), keep the opt-in flag set on all subsequent plans while the drill is active. Review each saved plan before applying it, including any AKS add-on update. Apply West Europe first and capture the baseline before planning Israel, which looks up the test workspace in the West Europe resource group.
+
+```bash
+export TF_VAR_enable_ampls_lab=true
+bash infra/run-layer.sh west-europe plan
+# Review and apply the West Europe plan, then run the baseline.
+bash infra/run-layer.sh west-europe apply
+bash infra/run-layer.sh israel-central plan
+# Review before applying.
+bash infra/run-layer.sh israel-central apply
+```
+
+Each root exposes `terraform output -json ampls_lab` after apply. Use the private endpoint ID to inspect its DNS records and obtain the expected IP for each hostname, not a single IP for the whole endpoint.
+
+### Two scopes, two DNS views
+
+| Client's DNS view | Answer for the same Azure Monitor service name | Allowed lab destination |
+|---|---|---|
+| West Europe | IP on the West Europe `azuremonitor` private endpoint, attached to `ampls-we` | The shared West Europe test workspace |
+| Israel Central | IP on the Israel Central `azuremonitor` private endpoint, attached to `ampls-il` | The same West Europe test workspace |
+
+AMPLS is global; the **private endpoint** lives in the same region as its VNet. Add the test workspace as a scoped resource in **both** scopes. The scope controls private access, not where data is stored. Both AKS clusters can send to the same workspace while telemetry stays in West Europe. To move data residency, change the destination in a separate drill.
+
+For the coexistence test, give each endpoint its own zone group and separate instances of `privatelink.monitor.azure.com`, `privatelink.oms.opinsights.azure.com`, `privatelink.ods.opinsights.azure.com`, and `privatelink.agentsvc.azure-automation.net`. Link each set only to its regional resolver VNet and, where Azure-provided DNS is used directly, the intended regional client VNets. Shared names such as the Monitor query API must resolve to **different regional IPs**, even when both scopes contain the same workspace. Point each client at its regional view; do not put both resolver IPs in a single on-prem Monitor forwarder as interchangeable targets. If the customer keeps one DNS view, use one scope and one reachable endpoint instead.
+
+**Treat Blob DNS separately.** AMPLS can also populate an agent solution-pack record in `privatelink.blob.core.windows.net`, which this lab already shares for workload storage. Do not register either test endpoint into that shared zone. Start with an isolated Monitor-only probe. If the agent under test needs the solution-pack record, use separate, test-only regional Blob views that include both the regional solution-pack record and any workload Blob records the test clients need. Swap the zone link only on those isolated test VNets; don't try to link two same-named zones to one VNet. Recheck workload Blob DNS and HTTPS from both views.
+
+### Run the migration drill
+
+1. **Baseline.** Create the West Europe AMPLS and endpoint. From a West Europe probe pod, capture the DNS answer and HTTPS destination for a shared Monitor query hostname (for example `api.loganalytics.io`, if used by the client) and the workspace-specific ingestion hostname. Get each expected IP from the private endpoint's DNS configuration, not from the DNS reply under test. Send a uniquely tagged test log and confirm it is queryable.
+2. **Coexist.** Create the Israel AMPLS and endpoint without changing West Europe's zone records. Verify the same exact hostnames from both clusters; they must reach their respective regional private endpoint IPs. For the AKS probe, use a pod with `dig` and `curl` and the normal cluster DNS policy. Either link the zones to the AKS VNet for Azure-provided DNS or configure CoreDNS to send the required public Monitor suffixes to the regional inbound resolver (West Europe `10.42.2.4`, Israel `10.42.18.4`). Check the collection agent's own DNS path too; a probe pod does not prove that the agent uses CoreDNS. Add the required configuration and ingestion DCEs to the applicable scopes when testing Azure Monitor Agent over Private Link.
+3. **Cut over one canary.** Start the same test workload on the Israel cluster and send a different marker to the same workspace. Query for both markers with their timestamps and cluster identities. Then stop only the West Europe canary, send a third marker from Israel, and confirm it arrives while an independent West Europe control probe still passes. If rehearsing the lab's reused `/17`, run the Israel pod probe only after attaching the replacement spoke; don't advertise the duplicate prefix from both regions.
+4. **Negative check and rollback.** In an isolated Israel test pod, rerun the probe with the West Europe endpoint IP as the expected answer; it must fail. Confirm West Europe continues to work independently. If the Israel canary fails, restore the canary to West Europe without modifying the West Europe scope or zones. Keep test IDs, both DNS answers, TLS peer IPs, ingestion/query results, and rollback outcome.
+
+Run the [path probe](infra/test-ampls-path.sh) from the repository root, once per hostname per cluster. Use the actual public service hostname, not its `privatelink` alias. Supply a context that can already reach the private AKS API:
+
+```bash
+bash infra/test-ampls-path.sh "$WE_CONTEXT" "$PROBE_NAMESPACE" "$PROBE_POD" "$MONITOR_HOST" "$WE_ENDPOINT_IP" /
+bash infra/test-ampls-path.sh "$IL_CONTEXT" "$PROBE_NAMESPACE" "$PROBE_POD" "$MONITOR_HOST" "$IL_ENDPOINT_IP" /
+```
+
+The probe checks the A answer and the IP reached by a TLS-verified HTTPS request. An HTTP response such as `401` or `403` proves only that the endpoint answered, not that ingestion or querying works. A live pass requires querying the emitted test logs and checking the correct cluster identities. Sentinel connectors, Defender exports, and Application Insights telemetry require their own functional checks. For Azure Managed Prometheus, validate DCE ingestion through AMPLS and PromQL queries through the separate Azure Monitor workspace private endpoint; a Log Analytics pass does not cover either.
+
+For the log canary, enable Container Insights on both test clusters with the same destination workspace and `ContainerLogV2` collection for the canary namespace. Run the following in a namespace already included in collection, using an approved image with `sh` available. Set `RUN_ID` to a unique alphanumeric run identifier and `PHASE` to `we-baseline`, `il-coexist`, or `il-cutover`. For the cutover phase, remove only the West Europe canary pod first.
+
+```bash
+kubectl --context="$CONTEXT" -n "$PROBE_NAMESPACE" run "ampls-canary-$PHASE" \
+  --restart=Never --image="$CANARY_IMAGE" --command -- \
+  sh -c 'while :; do printf "%s\n" "$1"; sleep 15; done' \
+  canary "ampls-canary-$RUN_ID-$PHASE"
+```
+
+From a client in each DNS view, run this query against the same test workspace. Replace `<run-id>` and compare the latest sample with the expected cluster resource ID. Allow for normal ingestion delay, and clean up the canary pods after the drill.
+
+```kusto
+ContainerLogV2
+| where TimeGenerated > ago(1h)
+| extend Marker = tostring(LogMessage)
+| where Marker startswith "ampls-canary-<run-id>-"
+| summarize Samples = count(), LastSeen = max(TimeGenerated) by Marker, _ResourceId
+```
+
+**Validation boundary:** Terraform validation, mocked plans, and the local probe rehearsal do not exercise Azure Private Link. Live two-scope ingestion, querying, and AKS cutover remain to be verified against a deployed lab.
+
+Sources: [AMPLS topology](https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/private-link-design#plan-by-network-topology), [endpoint DNS records and validation](https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/private-link-configure#review-and-validate-ampls-configuration), and [Container Insights and Managed Prometheus private ingestion](https://learn.microsoft.com/en-us/azure/azure-monitor/containers/kubernetes-monitoring-private-link).
+
 ## Application ingress and egress
 
 - **Public ingress:** Keep public application records on the West Europe F5 until each app is ready to cut over. Validate the Israel Central F5 frontend for the app hostname, TLS, and reachability to the private AKS backend before changing its public DNS record. Leave apps that have not migrated on the West Europe F5. The `/17` BGP cutover does not update public DNS.
