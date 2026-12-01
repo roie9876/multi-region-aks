@@ -570,7 +570,7 @@ resource "azurerm_kubernetes_cluster" "aks" {
   dynamic "oms_agent" {
     for_each = var.enable_ampls_lab && each.key == "aks1" ? [1] : []
     content {
-      log_analytics_workspace_id      = data.azurerm_log_analytics_workspace.ampls[0].id
+      log_analytics_workspace_id      = local.ampls_workspace.id
       msi_auth_for_monitoring_enabled = true
     }
   }

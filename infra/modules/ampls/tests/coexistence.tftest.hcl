@@ -43,3 +43,23 @@ run "israel_uses_regional_endpoint_and_shared_west_europe_workspace" {
     error_message = "The test scope must link only the four Monitor zones to the three regional VNets, without managing the shared Blob zone."
   }
 }
+
+run "israel_uses_its_own_workspace_after_cutover" {
+  command = plan
+
+  variables {
+    workspace = {
+      id       = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-ampls-il-test/providers/Microsoft.OperationalInsights/workspaces/regional"
+      location = "israelcentral"
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_monitor_private_link_scoped_service.regional["workspace"].linked_resource_id == var.workspace.id &&
+      azurerm_monitor_data_collection_rule.container_logs.destinations[0].log_analytics[0].workspace_resource_id == var.workspace.id &&
+      azurerm_monitor_data_collection_rule.container_logs.location == "israelcentral"
+    )
+    error_message = "After cutover, both private access and log collection must target the Israel workspace."
+  }
+}
