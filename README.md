@@ -201,14 +201,49 @@ Each root exposes `terraform output -json ampls_lab` after apply. Use the privat
 
 ### Two scopes, two DNS views
 
-| Client's DNS view | Answer for the same Azure Monitor service name | Allowed lab destination |
-|---|---|---|
-| West Europe | IP on the West Europe `azuremonitor` private endpoint, attached to `ampls-we` | The shared West Europe test workspace |
-| Israel Central | IP on the Israel Central `azuremonitor` private endpoint, attached to `ampls-il` | The same West Europe test workspace |
+The lab follows the [separate-DNS topology in Microsoft Learn](https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/private-link-design#plan-by-network-topology). The two regions use **identical Monitor zone names but separate Azure DNS zone resources**. Each zone set is linked to that region's hub, DNS spoke, and AKS1 VNets only.
+
+```mermaid
+flowchart LR
+    subgraph WE["West Europe"]
+        WEAKS["AKS1 pod / Azure Monitor Agent"]
+        WEDNS["West Europe DNS view<br/>Regional Monitor zones"]
+        WEPE["Hub private endpoint<br/>10.42.3.0/24 subnet"]
+        WEAKS -. "DNS lookup" .-> WEDNS
+        WEDNS -. "A records map here" .-> WEPE
+        WEAKS -->|"HTTPS 443"| WEPE
+    end
+
+    subgraph IL["Israel Central"]
+        ILAKS["AKS1 pod / Azure Monitor Agent"]
+        ILDNS["Israel Central DNS view<br/>Regional Monitor zones"]
+        ILPE["Hub private endpoint<br/>10.42.19.0/24 subnet"]
+        ILAKS -. "DNS lookup" .-> ILDNS
+        ILDNS -. "A records map here" .-> ILPE
+        ILAKS -->|"HTTPS 443"| ILPE
+    end
+
+    WEPE --> WESCOPE["ampls-aks-migration-lab-we<br/>Global scope"]
+    ILPE --> ILSCOPE["ampls-aks-migration-lab-il<br/>Global scope"]
+    WESCOPE -->|"Scoped resource"| LAW["One private Log Analytics workspace<br/>West Europe"]
+    ILSCOPE -->|"Same scoped resource"| LAW
+```
+
+The DNS path is separate from the HTTPS path. With Azure-provided DNS, AKS1 can use the zones linked to its own VNet. If a client uses conditional forwarding instead, send Monitor queries to its regional resolver inbound endpoint: `10.42.2.4` in West Europe or `10.42.18.4` in Israel Central. Those are **DNS server IPs**, not the private endpoint IPs returned in answers.
+
+| Private DNS zone name | Record example or purpose | West Europe view | Israel Central view |
+|---|---|---|---|
+| `privatelink.monitor.azure.com` | `api` for shared Azure Monitor queries; also regional agent configuration DCE records | `api` maps to a West Europe endpoint IP | Same `api` record name maps to an Israel Central endpoint IP |
+| `privatelink.oms.opinsights.azure.com` | Workspace-specific agent endpoint | Shared workspace ID maps to a West Europe endpoint IP | Same workspace ID maps to an Israel Central endpoint IP |
+| `privatelink.ods.opinsights.azure.com` | Workspace-specific Log Analytics ingestion | Shared workspace ID maps to a West Europe endpoint IP | Same workspace ID maps to an Israel Central endpoint IP |
+| `privatelink.agentsvc.azure-automation.net` | Workspace-specific agent service endpoint | Regional zone group manages the West Europe records | Regional zone group manages the Israel Central records |
+| `privatelink.blob.core.windows.net` | Existing workload Blob records | Shared zone, unchanged by AMPLS Terraform | Same shared zone, unchanged by AMPLS Terraform |
+
+For example, the `api.privatelink.monitor.azure.com` A record could return `10.42.3.35` in West Europe and `10.42.19.35` in Israel Central. These IPs are illustrative; get the actual address for each hostname from the corresponding private endpoint's DNS configuration. Clients continue to use the normal Azure Monitor service hostname.
 
 AMPLS is global; the **private endpoint** lives in the same region as its VNet. Add the test workspace as a scoped resource in **both** scopes. The scope controls private access, not where data is stored. Both AKS clusters can send to the same workspace while telemetry stays in West Europe. To move data residency, change the destination in a separate drill.
 
-For the coexistence test, give each endpoint its own zone group and separate instances of `privatelink.monitor.azure.com`, `privatelink.oms.opinsights.azure.com`, `privatelink.ods.opinsights.azure.com`, and `privatelink.agentsvc.azure-automation.net`. Link each set only to its regional resolver VNet and, where Azure-provided DNS is used directly, the intended regional client VNets. Shared names such as the Monitor query API must resolve to **different regional IPs**, even when both scopes contain the same workspace. Point each client at its regional view; do not put both resolver IPs in a single on-prem Monitor forwarder as interchangeable targets. If the customer keeps one DNS view, use one scope and one reachable endpoint instead.
+Do not register both private endpoints in the same Monitor zones or put both resolver IPs in one on-premises Monitor forwarder as interchangeable targets. Unlike the shared Blob view, either Monitor resolver can return a different private IP for the same name. If the customer keeps one DNS view, use one scope and one reachable endpoint instead.
 
 **Treat Blob DNS separately.** AMPLS can also populate an agent solution-pack record in `privatelink.blob.core.windows.net`, which this lab already shares for workload storage. Do not register either test endpoint into that shared zone. Start with an isolated Monitor-only probe. If the agent under test needs the solution-pack record, use separate, test-only regional Blob views that include both the regional solution-pack record and any workload Blob records the test clients need. Swap the zone link only on those isolated test VNets; don't try to link two same-named zones to one VNet. Recheck workload Blob DNS and HTTPS from both views.
 
