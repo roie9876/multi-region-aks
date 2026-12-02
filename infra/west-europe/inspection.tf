@@ -37,16 +37,16 @@ resource "azurerm_route_table" "browser_inspection" {
         var.inspect_aks1_private_traffic ? local.aks1_address_space : []
       )
     }
-    }, var.inspect_browser_probe ? {
+    }, {
     gateway = {
       subnet_id = azurerm_subnet.gateway.id
       prefixes = concat(
-        ["${local.probe_vm_ip}/32"],
-        var.inspect_aks1_private_traffic ? ["10.44.1.5/32"] : [],
+        ["10.44.1.4/32", "10.44.1.5/32"],
+        var.inspect_browser_probe ? ["${local.probe_vm_ip}/32"] : [],
         var.inspect_aks1_private_traffic && var.west_owns_aks1_prefix ? local.aks1_address_space : []
       )
     }
-  } : {})
+  })
 
   name                          = "rt-${local.name}-browser-${each.key}"
   resource_group_name           = data.azurerm_resource_group.west_europe.name
@@ -166,9 +166,9 @@ resource "azurerm_subnet_route_table_association" "aks2_egress" {
 }
 
 resource "azurerm_subnet_route_table_association" "browser_inspection" {
-  for_each       = var.inspect_browser_probe ? toset(["gateway", "workload"]) : toset(["workload"])
+  for_each       = azurerm_route_table.browser_inspection
   subnet_id      = each.key == "gateway" ? azurerm_subnet.gateway.id : azurerm_subnet.aks2_workloads.id
-  route_table_id = azurerm_route_table.browser_inspection[each.key].id
+  route_table_id = each.value.id
 
   depends_on = [module.portal_egress]
 }

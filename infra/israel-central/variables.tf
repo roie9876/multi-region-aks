@@ -74,6 +74,17 @@ variable "probe_vm_size" {
   description = "VM size for the private HTTP Linux probe VM."
 }
 
+variable "probe_os_disk_storage_type" {
+  type        = string
+  default     = "StandardSSD_LRS"
+  description = "OS disk storage type for the two Israel test VMs. Preserve the deployed value when rehearsing an existing lab."
+
+  validation {
+    condition     = contains(["Standard_LRS", "StandardSSD_LRS"], var.probe_os_disk_storage_type)
+    error_message = "Use Standard_LRS or StandardSSD_LRS for the Israel test VM OS disks."
+  }
+}
+
 variable "aks_node_vm_size" {
   type        = string
   default     = "Standard_D2s_v5"

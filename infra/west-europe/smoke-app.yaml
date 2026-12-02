@@ -28,6 +28,7 @@ metadata:
   name: migration-probe
   annotations:
     service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+    service.beta.kubernetes.io/azure-load-balancer-ipv4: "10.42.129.6"
     service.beta.kubernetes.io/azure-load-balancer-health-probe-request-path: "/"
 spec:
   type: LoadBalancer

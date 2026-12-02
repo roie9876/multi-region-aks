@@ -233,10 +233,11 @@ resource "azurerm_route_table" "aks1_probe_return" {
 
   dynamic "route" {
     for_each = {
-      internet = "0.0.0.0/0"
-      onprem   = "10.60.0.0/24"
-      gcp      = "10.70.0.0/24"
-      israel   = "10.42.17.10/32"
+      internet      = "0.0.0.0/0"
+      onprem        = "10.60.0.0/24"
+      gcp           = "10.70.0.0/24"
+      israel        = "10.42.17.10/32"
+      israel_client = "10.42.17.4/32"
     }
     content {
       name                   = route.key
@@ -267,7 +268,7 @@ resource "azurerm_network_security_group" "workloads" {
     protocol                   = "Tcp"
     source_port_range          = "*"
     destination_port_range     = "80"
-    source_address_prefixes    = var.allowed_client_cidrs
+    source_address_prefixes    = distinct(concat(var.allowed_client_cidrs, ["10.43.2.4/32"]))
     destination_address_prefix = var.web_probe_private_ip
   }
 

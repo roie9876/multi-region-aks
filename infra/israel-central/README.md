@@ -4,6 +4,8 @@ This Terraform root provisions the **isolated Israel Central staging environment
 
 ## Scope and isolation boundaries
 
+When reusing the existing rehearsal VMs, match `probe_os_disk_storage_type` to their deployed OS disks before applying. The original lab used `Standard_LRS`; the fresh-build default is `StandardSSD_LRS`. Changing this setting can replace both test VMs.
+
 - **Hub VNet (`10.42.16.0/23`, `10.42.19.0/24`):**
   - `GatewaySubnet` (`10.42.16.0/26`) with route-based VPN Gateway (`VpnGw1AZ`, BGP ASN `65020`).
   - `AzureFirewallSubnet` (`10.42.16.64/26`) with Azure Firewall Standard, Firewall Policy, and diagnostic settings to the Israel private Log Analytics workspace.

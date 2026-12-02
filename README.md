@@ -2,7 +2,21 @@
 
 Test what changes when a hybrid environment with one Azure region and one GCP region adds a second Azure region. The lab separates four questions: **Can traffic reach the destination? Does Azure Firewall actually inspect it? Does DNS return the right address? Where does AKS ingress and egress traffic flow?**
 
-Start with the **[AKS migration lab report](./LAB-REPORT.md)** for the deployed before-and-after topology, BGP and DNS paths, measured test results, and failover evidence. AKS 1 finished the rehearsal active in Israel Central; AKS 2 stayed in West Europe. See the [bill of materials](./LAB-BOM.md) for the original scope and the [runbook](./LAB-RUNBOOK.md) for operational procedures.
+Start with the **[AKS migration lab report](./LAB-REPORT.md)** for the historical before-and-after topology, BGP and DNS paths, measured test results, and failover evidence. See the [bill of materials](./LAB-BOM.md) for the original scope and the [runbook](./LAB-RUNBOOK.md) to rebuild the lab.
+
+## Final rehearsal results
+
+On December 2, 2026, West Europe withdrew `10.42.128.0/17` before Israel Central attached the replacement spoke and built AKS1. Both branch routers selected Israel. The West Europe cluster was preserved for rollback during the rehearsal; AKS2 was not migrated.
+
+The Azure deployment is not maintained as a live environment. The diagrams and results below are historical. To repeat the rehearsal after full teardown, bootstrap a new management runner and private state backend before applying the regional layers; don't reuse saved plans from the previous deployment.
+
+| Post-cutover check | Observed result |
+|---|---|
+| DNS and HTTP between the five test sites | 25/25 passed after correcting asymmetric routing around the Israel test VMs. |
+| HTTP from the Israel AKS pod by DNS name | All five site probes and the AKS app returned HTTP 200. |
+| Branch access to the migrated app | Both branch test VMs returned HTTP 200 from `aks1.azure.lab.internal` at `10.42.129.6`. |
+| On-premises access to the Israel private AKS API | DNS and TLS passed; HTTP 401 confirmed reachability, not Kubernetes authorization. |
+| Israel Firewall inspection | Private Log Analytics showed `Allow` records for both branch-to-app flows and all five pod-to-site flows. Inspection of on-premises-to-API TCP/443 was not verified. |
 
 The deployment lab uses two West Europe AKS spokes, Azure Firewall in both hubs, and a persistent Terraform runner in Sweden Central. The topology diagrams below describe the broader migration design; F5 and the third spoke are not required for this lab.
 
@@ -14,7 +28,7 @@ The deployment lab uses two West Europe AKS spokes, Azure Firewall in both hubs,
 
 The snapshot shows deployed network ranges and private addresses already documented in this repository. Unpublished endpoint addresses are omitted.
 
-### Current state: West Europe transit
+### West Europe transit before cutover
 
 ![West Europe connects to on-premises and GCP by site-to-site VPN and to Sweden Central by global VNet peering](./architecture/01-current-west-europe.png)
 
@@ -65,7 +79,7 @@ Israel Central mirrors the West Europe design: VPN Gateway, Firewall, and a new 
 
 ### One AKS spoke at a time: move the `/17`, not the original cluster
 
-1. **Stage an empty spoke in isolation.** Recreate the first spoke's `/17` and subnets in Israel, but leave the spoke detached and the cluster undeployed. Run the [DNS, HTTP, and firewall-log preflight](./LAB-RUNBOOK.md#pre-cutover-environment-and-firewall-checks) before opening the maintenance window.
+1. **Stage an empty spoke in isolation.** Recreate the first spoke's `/17` and subnets in Israel, but leave the spoke detached and the cluster undeployed. Run the [DNS, HTTP, AKS, and firewall checks](./LAB-RUNBOOK.md#before-and-after-environment-and-aks-checks) before opening the maintenance window, and repeat them after cutover.
 2. **Transfer reachability and build AKS.** Disconnect the old spoke and verify West Europe has stopped originating the `/17`, including through static routes. Keep the old VNet and cluster for rollback. Connect the Israel spoke with gateway transit, verify the prefix is originated by Israel only, then [deploy Israel AKS through firewall-routed egress](./LAB-RUNBOOK.md#build-israel-aks-at-cutover). The outage window includes cluster and app deployment. For rollback, withdraw and isolate Israel before restoring West Europe.
 3. **Prove the address and policy assumptions.** For a client-facing AKS internal load balancer, request the old private VIP in the new subnet if it is available and supported by the frontend. A recreated cluster's private API endpoint, node/pod IPs, and other private endpoint IPs are separate and do not automatically retain their old values. Keeping CIDRs and the app VIP helps preserve IP-based rules, but verify rule objects, source addresses/SNAT, DNS, and the actual inspection path in both directions. Recheck the two live West Europe spokes before repeating. See [AKS internal load balancer](https://learn.microsoft.com/en-us/azure/aks/internal-lb).
 

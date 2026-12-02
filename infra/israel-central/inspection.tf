@@ -44,14 +44,18 @@ resource "azurerm_route_table" "browser_inspection" {
       subnet_id = azurerm_subnet.workloads.id
       prefixes = concat(
         ["0.0.0.0/0"],
-        var.inspect_browser_probe ? ["10.60.0.0/24", "10.70.0.0/24", "10.43.2.10/32", "10.44.1.5/32"] : [],
+        var.inspect_browser_probe ? [
+          "10.60.0.0/24", "10.70.0.0/24",
+          "10.43.2.4/32", "10.43.2.10/32",
+          "10.44.1.4/32", "10.44.1.5/32"
+        ] : [],
         var.inspect_aks1_private_traffic && var.israel_owns_aks1_prefix ? local.aks1_address_space : []
       )
     }
     }, var.inspect_browser_probe ? {
     gateway = {
       subnet_id = azurerm_subnet.gateway.id
-      prefixes  = concat(["${local.probe_vm_ip}/32"], var.inspect_aks1_private_traffic && var.israel_owns_aks1_prefix ? local.aks1_address_space : [])
+      prefixes  = concat(["${local.probe_vm_ip}/32", "${local.windows_vm_ip}/32"], var.inspect_aks1_private_traffic && var.israel_owns_aks1_prefix ? local.aks1_address_space : [])
     }
   } : {})
 

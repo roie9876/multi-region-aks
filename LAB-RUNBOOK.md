@@ -170,13 +170,38 @@ Use the [same test pod manifest](./infra/west-europe/curl-test-pod.yaml) on West
 4. **Create AKS:** Review and apply the Israel stack with `deploy_aks1=true`, `israel_owns_aks1_prefix=true`, `inspect_browser_probe=true`, `inspect_aks1_private_traffic=true`, and `aks1_firewall_internet_egress=true`. The stack requires matching hub/spoke peerings with gateway transit and installs the firewall route before provisioning the private, UDR-based cluster. Confirm the firewall allows required AKS dependencies. Then deploy the app and validate DNS, HTTP, and telemetry before closing the window.
 5. **Rollback:** While the Israel spoke is still attached, apply `israel_owns_aks1_prefix=false` to remove its `/17` gateway route. Keep `deploy_aks1=true` if retaining an already-created Israel cluster; turning it off plans cluster deletion. Then detach Israel using the cutover stack, confirm withdrawal, and restore West Europe peerings and route ownership. Do not reapply the Israel root with `deploy_aks1=true` while detached: the peering lookup will fail.
 
-### Pre-cutover environment and firewall checks
+### Before-and-after environment and AKS checks
 
-Replan and apply [baseline-links](infra/baseline-links) to publish the five probe names in `azure.lab.internal`. The branch DNS servers already forward this suffix to Azure. From **each** of the five Windows test VMs, run [the pre-migration probe](infra/test-pre-migration.ps1) with its site code (`we`, `il`, `se`, `onprem`, or `gcp`). It checks all five names through the VM's configured DNS, then makes an HTTP request **by name**, checking the actual peer IP, HTTP 200, and the expected page heading. Keep all 25 results. Do not substitute an IP-only test or treat a failed required pair as a pass.
+Use the **same checks** for `pre` (West Europe active) and `post` (Israel Central active). Run all five VM probes in each phase, then run the AKS and correlated firewall checks below. Keep the results for each phase separately; a successful pre-cutover run cannot substitute for a post-cutover run.
+
+After both regional foundations exist, replan and apply [baseline-links](infra/baseline-links) to publish the probe names in `azure.lab.internal`, link both AKS1 VNets, and make both regional private AKS API zones visible through either resolver. The branch DNS servers already forward these namespaces to Azure. From **each** of the five Windows test VMs, run [the migration probe](infra/test-pre-migration.ps1) with its site code (`we`, `il`, `se`, `onprem`, or `gcp`). It checks all five site names through the VM's configured DNS, then makes an HTTP request **by name**, checking the actual peer IP, HTTP 200, and the expected page heading. Keep all 25 results. Do not substitute an IP-only test or treat a failed required pair as a pass.
+
+The branch router NSGs allow only the three Azure test VM IPs to reach each branch web probe on TCP/80. For Sweden probe traffic through the VPN, West Europe's gateway steers packets to Sweden's two test IPs through West Europe's firewall; Sweden steers replies to the branch subnets and both Israel test IPs through that same firewall.
 
 ```powershell
-.\test-pre-migration.ps1 -Site onprem
+.\test-pre-migration.ps1 -Site se -Phase pre
 ```
+
+For the workload gate, deploy the regional `smoke-app.yaml` and the [same test pod](infra/west-europe/curl-test-pod.yaml) to the active AKS1. It must serve `aks1.azure.lab.internal` on the reused private VIP `10.42.129.6`. From the **on-prem Windows client**, use `kubectl` and its Entra authentication plugin with a context for that phase's private API. Use only `get` on the test pod and `create` on `pods/exec` permissions as needed; don't copy admin credentials. Check the expected API IP from Azure rather than from the DNS reply under test. Ensure the private API zone is visible through the on-prem conditional forwarder. Do not substitute Azure `aks command invoke`: that does not prove a direct branch-to-cluster path.
+
+```powershell
+# Before cutover: use West Europe context, private API FQDN and expected API IP.
+.\test-pre-migration.ps1 -Site onprem -Phase pre -KubeContext $context `
+    -AksApiFqdn $apiFqdn -AksApiPrivateIp $apiIp -WriteAksEvidence .\pre-aks.json
+# After cutover: use Israel context, private API FQDN and expected API IP.
+.\test-pre-migration.ps1 -Site onprem -Phase post -KubeContext $context `
+    -AksApiFqdn $apiFqdn -AksApiPrivateIp $apiIp -WriteAksEvidence .\post-aks.json
+```
+
+The script verifies the private API name, runs authenticated `kubectl` from on-prem, checks the application frontend by name, and reaches all five web names **from inside the pod**, without a proxy or DNS override. It saves fresh node and request-window evidence only if those checks pass. Copy the resulting JSON, not the kubeconfig, to the active region's test VM. With a managed identity authorized to query the private workspace, verify the on-prem app request and all five pod flows against **that region's firewall**:
+
+```powershell
+# Run in West Europe before cutover, in Israel after cutover.
+.\test-pre-migration.ps1 -Site we -Phase pre -WorkspaceId $workspaceId -ReadAksEvidence .\pre-aks.json
+.\test-pre-migration.ps1 -Site il -Phase post -WorkspaceId $workspaceId -ReadAksEvidence .\post-aks.json
+```
+
+This gate expects `Allow` entries for the on-prem client to the private API on TCP/443 and app VIP on TCP/80, and for the pod's node source to each test site on TCP/80. The node source accounts for Azure CNI Overlay SNAT. Check effective forward and return routes separately when proving symmetric inspection. An HTTP success with missing logs is **not** a pass. Confirm the AKS1 inspection routes and TCP/80 and TCP/443 policy for the active region rather than assuming a BGP-only path was inspected.
 
 For firewall evidence, run the same probe **inside each regional Windows VM** (`we`, `il`) with Azure CLI signed in as an identity that can query that region's private Log Analytics workspace. Pass the workspace's **Workspace ID** (GUID, not ARM resource ID):
 

@@ -778,7 +778,7 @@ resource "azurerm_windows_virtual_machine" "stationary" {
 
   os_disk {
     caching              = "ReadWrite"
-    storage_account_type = "StandardSSD_LRS"
+    storage_account_type = var.probe_os_disk_storage_type
   }
 
   source_image_reference {
@@ -824,7 +824,7 @@ resource "azurerm_linux_virtual_machine" "probe" {
 
   os_disk {
     caching              = "ReadWrite"
-    storage_account_type = "StandardSSD_LRS"
+    storage_account_type = var.probe_os_disk_storage_type
   }
 
   source_image_reference {

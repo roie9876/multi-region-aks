@@ -1,6 +1,12 @@
 param(
     [Parameter(Mandatory)][ValidateSet('we','il','se','onprem','gcp')][string]$Site,
     [string]$WorkspaceId,
+    [ValidateSet('pre','post')][string]$Phase,
+    [string]$KubeContext,
+    [string]$AksApiFqdn,
+    [string]$AksApiPrivateIp,
+    [string]$WriteAksEvidence,
+    [string]$ReadAksEvidence,
     [ValidateRange(1,1800)][int]$LogTimeoutSeconds = 600
 )
 
@@ -15,6 +21,31 @@ $targets = [ordered]@{
 if ($WorkspaceId -and ($Site -notin @('we','il') -or $WorkspaceId -notmatch '^[0-9a-fA-F-]{36}$')) {
     throw 'Supply a Log Analytics workspace GUID only when running from West Europe or Israel Central.'
 }
+$aksSite = if ($Phase -eq 'pre') { 'we' } else { 'il' }
+if ($WriteAksEvidence -and ($Site -ne 'onprem' -or -not $Phase -or -not $KubeContext -or
+    $AksApiFqdn -notmatch '^[a-zA-Z0-9.-]+$' -or $AksApiPrivateIp -notmatch '^10\.42\.129\.\d{1,3}$')) {
+    throw 'AKS capture requires the on-prem client, phase, kubectl context, private API FQDN and expected API IP.'
+}
+if ($ReadAksEvidence -and (-not $Phase -or $Site -ne $aksSite -or -not $WorkspaceId)) {
+    throw 'AKS evidence must be verified from the active region with its private workspace ID.'
+}
+if ($WriteAksEvidence -and (Test-Path -LiteralPath $WriteAksEvidence)) {
+    throw 'Choose a new evidence file so an older successful run cannot be mistaken for this run.'
+}
+
+function Confirm-Dns([string]$Hostname, [string]$ExpectedIP) {
+    $addresses = @(Resolve-DnsName "$Hostname." -Type A -DnsOnly -NoHostsFile |
+        Where-Object Type -eq A | Select-Object -ExpandProperty IPAddress -Unique)
+    if ($addresses.Count -ne 1 -or $addresses[0] -ne $ExpectedIP) {
+        throw "expected DNS $ExpectedIP for $Hostname, got $($addresses -join ',')"
+    }
+}
+
+function Invoke-Aks([string[]]$Arguments) {
+    $result = & kubectl --context $KubeContext --request-timeout=30s @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "kubectl failed with exit code $LASTEXITCODE" }
+    $result
+}
 
 $failures = 0
 $started = [DateTime]::UtcNow.ToString('o')
@@ -26,11 +57,7 @@ try {
         $hostname = "$key.azure.lab.internal"
         $expected = $targets[$key]
         try {
-            $addresses = @(Resolve-DnsName "$hostname." -Type A -DnsOnly -NoHostsFile |
-                Where-Object Type -eq A | Select-Object -ExpandProperty IPAddress -Unique)
-            if ($addresses.Count -ne 1 -or $addresses[0] -ne $expected.IP) {
-                throw "expected DNS $($expected.IP), got $($addresses -join ',')"
-            }
+            Confirm-Dns $hostname $expected.IP
             $result = & curl.exe --noproxy '*' -4 -sS --connect-timeout 5 --max-time 10 `
                 -o $body -w '%{http_code} %{local_ip} %{remote_ip}' "http://$hostname/"
             if ($LASTEXITCODE -ne 0) { throw "curl exited $LASTEXITCODE" }
@@ -39,7 +66,7 @@ try {
                 (Get-Content -Raw -LiteralPath $body) -notmatch "<h1>\s*$([regex]::Escape($expected.Heading))\s*</h1>") {
                 throw "unexpected HTTP result: $result or wrong site heading"
             }
-            Write-Output "PASS $Site -> $hostname DNS=$($addresses[0]) HTTP=$status source=$sourceIP"
+            Write-Output "PASS $Site -> $hostname DNS=$($expected.IP) HTTP=$status source=$sourceIP"
             if ($key -eq $remoteSite) { $logFlow = @{ Source = $sourceIP; Target = $peerIP } }
         } catch {
             $failures++
@@ -50,7 +77,93 @@ try {
     Remove-Item -LiteralPath $body
 }
 
-if ($WorkspaceId) {
+if ($WriteAksEvidence -and $failures -eq 0) {
+    Confirm-Dns $AksApiFqdn $AksApiPrivateIp
+    $context = Invoke-Aks @('config','view','--minify','-o','json') | ConvertFrom-Json
+    $server = $context.clusters[0].cluster.server
+    if ($server -notin @("https://$AksApiFqdn", "https://${AksApiFqdn}:443") -or
+        $context.clusters[0].cluster.'insecure-skip-tls-verify' -or $context.clusters[0].cluster.'proxy-url' -or
+        $env:HTTPS_PROXY -or $env:HTTP_PROXY -or $env:ALL_PROXY) {
+        throw 'Use an unproxied, TLS-verifying kubeconfig for the expected private API hostname.'
+    }
+    $started = [DateTime]::UtcNow.ToString('o')
+    $pod = Invoke-Aks @('-n','default','get','pod','lab-curl','-o','json') | ConvertFrom-Json
+    if ($pod.status.hostIP -notmatch '^10\.42\.129\.\d{1,3}$') { throw 'Unexpected AKS1 node IP.' }
+    Write-Output "PASS on-prem authenticated private Kubernetes API $AksApiFqdn; pod UID=$($pod.metadata.uid)"
+
+    $appHost = 'aks1.azure.lab.internal'
+    $vip = '10.42.129.6'
+    Confirm-Dns $appHost $vip
+    $result = & curl.exe --noproxy '*' -4 -fsS --connect-timeout 5 --max-time 10 -o NUL `
+        -w '%{http_code} %{local_ip} %{remote_ip}' "http://$appHost/"
+    if ($LASTEXITCODE -ne 0 -or $result -ne "200 10.60.0.11 $vip") {
+        throw "Unexpected on-prem application result: $result"
+    }
+    Write-Output "PASS on-prem -> $appHost HTTP=$result"
+    foreach ($key in $targets.Keys) {
+        $hostname = "$key.azure.lab.internal"
+        $expected = $targets[$key]
+        $result = @(Invoke-Aks @('-n','default','exec','lab-curl','--','curl','--noproxy','*','-4',
+            '-fsS','--connect-timeout','5','--max-time','10','-w',"\n%{http_code} %{remote_ip}", "http://$hostname/"))
+        if ($result[-1] -ne "200 $($expected.IP)" -or
+            ($result -join "`n") -notmatch "<h1>\s*$([regex]::Escape($expected.Heading))\s*</h1>") {
+            throw "Unexpected pod DNS/HTTP result for $hostname"
+        }
+        Write-Output "PASS pod -> $hostname HTTP=$($result[-1])"
+    }
+    @{
+        Phase = $Phase; ApiIP = $AksApiPrivateIp; NodeIP = $pod.status.hostIP; PodUid = $pod.metadata.uid
+        Start = $started; End = [DateTime]::UtcNow.ToString('o')
+    } | ConvertTo-Json | Set-Content -LiteralPath $WriteAksEvidence
+}
+
+if ($ReadAksEvidence -and $failures -eq 0) {
+    $evidence = Get-Content -Raw -LiteralPath $ReadAksEvidence | ConvertFrom-Json
+    if ($evidence.Phase -ne $Phase -or $evidence.NodeIP -notmatch '^10\.42\.129\.\d{1,3}$' -or
+        $evidence.ApiIP -notmatch '^10\.42\.129\.\d{1,3}$') {
+        throw 'Evidence phase, node IP, or API IP does not match this rehearsal.'
+    }
+    $start = ([DateTimeOffset]$evidence.Start).UtcDateTime
+    $end = ([DateTimeOffset]$evidence.End).UtcDateTime
+    if ($end -lt $start -or ($end - $start).TotalMinutes -gt 5 -or $start -lt [DateTime]::UtcNow.AddMinutes(-30)) {
+        throw 'Use fresh AKS evidence captured within one five-minute probe window.'
+    }
+    $startKql = $start.ToString('o')
+    $endKql = $end.ToString('o')
+    $destinations = ($targets.Values | ForEach-Object { "'$($_.IP)'" }) -join ','
+    $expectedFlows = @("10.60.0.11>$($evidence.ApiIP):443", '10.60.0.11>10.42.129.6:80') +
+        @($targets.Values | ForEach-Object { "$($evidence.NodeIP)>$($_.IP):80" })
+    $query = @"
+AZFWNetworkRule
+| where TimeGenerated between (datetime($startKql) .. datetime($endKql))
+| where _ResourceId endswith '/azureFirewalls/afw-aks-migration-lab-$Site'
+| where Protocol =~ 'TCP' and Action =~ 'Allow'
+| where (tostring(DestinationPort) == '80' and (
+    (SourceIp == '$($evidence.NodeIP)' and DestinationIp in ($destinations))
+    or (SourceIp == '10.60.0.11' and DestinationIp == '10.42.129.6')))
+    or (SourceIp == '10.60.0.11' and DestinationIp == '$($evidence.ApiIP)' and tostring(DestinationPort) == '443')
+| distinct Flow = strcat(SourceIp, '>', DestinationIp, ':', tostring(DestinationPort))
+"@
+    $api = 'api.loganalytics.io'
+    $subnetPrefix = if ($Site -eq 'we') { '10.42.4.*' } else { '10.42.20.*' }
+    $ips = @(Resolve-DnsName $api -Type A -DnsOnly | Where-Object Type -eq A | Select-Object -ExpandProperty IPAddress)
+    if (-not $ips -or @($ips | Where-Object { $_ -notlike $subnetPrefix }).Count) {
+        throw "Expected $Site private Log Analytics query endpoint."
+    }
+    $token = (Invoke-RestMethod -TimeoutSec 10 -Headers @{Metadata='true'} `
+        -Uri 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fapi.loganalytics.io').access_token
+    $deadline = [DateTime]::UtcNow.AddSeconds($LogTimeoutSeconds)
+    do {
+        $result = Invoke-RestMethod -TimeoutSec 25 -Method Post `
+            -Uri "https://$api/v1/workspaces/$WorkspaceId/query" -Headers @{Authorization="Bearer $token"} `
+            -ContentType 'application/json' -Body (@{query=$query} | ConvertTo-Json -Compress)
+        $observed = @($result.tables[0].rows | ForEach-Object { [string]$_[0] })
+        $missing = @($expectedFlows | Where-Object { $_ -notin $observed })
+        if (-not $missing) { Write-Output "PASS $Phase $Site firewall Allow logs: $($expectedFlows -join ', ')"; break }
+        if ([DateTime]::UtcNow -ge $deadline) { throw "Missing $Site firewall evidence: $($missing -join ', ')" }
+        Start-Sleep -Seconds 15
+    } while ($true)
+} elseif ($WorkspaceId -and -not $ReadAksEvidence) {
     if (-not $logFlow) { throw 'No successful cross-region HTTP request to correlate in firewall logs.' }
     if (-not (Get-Command az -ErrorAction SilentlyContinue)) { throw 'Azure CLI is required for the private workspace query.' }
     $query = @"
